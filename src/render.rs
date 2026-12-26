@@ -1,28 +1,24 @@
 //! Draws the bar with Direct2D and DirectWrite.
 
 use crate::bar::Task;
+use crate::canvas::*;
 use crate::layout::{Item, Kind, Layout, Rect};
 use crate::surface::Surface;
 use crate::weather::Weather;
 use crate::widgets::Widgets;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{Result, w};
 
 // Colours as (grey level, opacity); see `grey`.
 const BACKGROUND: D2D1_COLOR_F = grey(0.11, 1.0);
-const DOCK_BACKGROUND: D2D1_COLOR_F = grey(0.11, 0.94);
-const DOCK_BORDER: D2D1_COLOR_F = grey(1.0, 0.16);
 // Opaque, because the two parts overlap; `bar` makes the whole window see-through.
 const HINT_BACKGROUND: D2D1_COLOR_F = grey(0.08, 1.0);
 const HINT_BORDER: D2D1_COLOR_F = grey(0.38, 1.0);
-const TEXT: D2D1_COLOR_F = grey(1.0, 1.0);
 const HOVER: D2D1_COLOR_F = grey(1.0, 0.08);
 const ACTIVE: D2D1_COLOR_F = grey(1.0, 0.14);
-const ACCENT: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.38, g: 0.80, b: 1.0, a: 1.0 };
 
 const METER_TRACK: D2D1_COLOR_F = grey(1.0, 0.18);
 const WARNING: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 0.45, b: 0.35, a: 1.0 };
@@ -31,14 +27,10 @@ const BUSY: f32 = 0.9;
 
 const BAR_ICON_SIZE: f32 = 24.0;
 const DOCK_ICON_SIZE: f32 = 32.0;
-const DOCK_RADIUS: f32 = 14.0;
+pub const DOCK_RADIUS: f32 = 14.0;
 const LABEL_HEIGHT: f32 = 28.0;
 /// Below this width a task shows only its icon.
 const MIN_TITLE_WIDTH: f32 = 72.0;
-
-const fn grey(level: f32, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: level, g: level, b: level, a }
-}
 
 pub struct View<'a> {
     pub layout: &'a Layout,
@@ -47,11 +39,8 @@ pub struct View<'a> {
     pub time: &'a str,
     pub date: &'a str,
     pub widgets: &'a Widgets,
-}
-
-struct Target {
-    render: ID2D1DCRenderTarget,
-    brush: ID2D1SolidColorBrush,
+    /// There's frosted glass behind the dock.
+    pub glass: bool,
 }
 
 pub struct Renderer {
@@ -69,21 +58,7 @@ impl Renderer {
     pub fn new() -> Result<Self> {
         unsafe {
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let format = |font: PCWSTR, size: f32, align| -> Result<IDWriteTextFormat> {
-                let format = write.CreateTextFormat(
-                    font,
-                    None,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    w!(""),
-                )?;
-                format.SetTextAlignment(align)?;
-                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                Ok(format)
-            };
+            let format = |font, size, align| text_format(&write, font, size, align);
             let title = format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -91,7 +66,7 @@ impl Renderer {
             };
             title.SetTrimming(&trimming, &write.CreateEllipsisTrimmingSign(&title)?)?;
             Ok(Self {
-                factory: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                factory: create_factory()?,
                 title,
                 clock: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 centered: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -136,25 +111,20 @@ impl Renderer {
             *surface = Some(Surface::new(width, height)?);
         }
         if self.target.is_none() {
-            self.target = Some(self.create_target()?);
+            self.target = Some(Target::new(&self.factory)?);
         }
         let (Some(surface), Some(target)) = (&*surface, &self.target) else {
             unreachable!("both created above");
         };
 
-        unsafe {
-            let area = RECT { left: 0, top: 0, right: width, bottom: height };
-            target.render.BindDC(surface.dc, &area)?;
-            target.render.SetDpi(dpi, dpi);
-            target.render.BeginDraw();
-            target.render.Clear(Some(&grey(0.0, 0.0)));
-
+        target.paint(surface, dpi, |target| {
             let panel = d2d(layout.panel);
             match layout.kind {
                 Kind::Bar => target.fill(panel, 0.0, &BACKGROUND),
                 Kind::Dock => {
-                    target.fill(panel, DOCK_RADIUS, &DOCK_BACKGROUND);
-                    target.outline(panel, DOCK_RADIUS, &DOCK_BORDER);
+                    let color = if view.glass { &GLASS_TINT } else { &SOLID_TINT };
+                    target.fill(panel, DOCK_RADIUS, color);
+                    target.outline(panel, DOCK_RADIUS, &EDGE_LINE);
                 }
                 Kind::Hint { bump } => {
                     let bump = bump.map(d2d);
@@ -176,28 +146,7 @@ impl Renderer {
                     self.draw_label(target, item, rect, tasks, view);
                 }
             }
-            target.render.EndDraw(None, None)
-        }
-    }
-
-    fn create_target(&self) -> Result<Target> {
-        let properties = D2D1_RENDER_TARGET_PROPERTIES {
-            // Drawing on the CPU avoids loading the GPU driver, which would
-            // take far more memory than the rest of the app.
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            ..Default::default()
-        };
-        unsafe {
-            let render = self.factory.CreateDCRenderTarget(&properties)?;
-            // The default, ClearType, needs an opaque background.
-            render.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let brush = render.CreateSolidColorBrush(&TEXT, None)?;
-            Ok(Target { render, brush })
-        }
+        })
     }
 
     fn draw_item(&self, target: &Target, item: Item, cell: Rect, tasks: &mut [Task], view: &View) {
@@ -253,7 +202,7 @@ impl Renderer {
                 let left = if show_title { cell.left + 10.0 } else { center - size / 2.0 };
                 let top = middle - size / 2.0;
                 let icon = rect(left, top, left + size, top + size);
-                target.icon(task, icon);
+                draw_icon(target, task, icon);
                 if show_title {
                     let area = rect(icon.right + 8.0, button.top, cell.right - 10.0, button.bottom);
                     target.text(&task.title, &self.title, area);
@@ -313,69 +262,27 @@ impl Renderer {
         // Centred on the item, but kept inside the window.
         let left = (cell.center_x() - width / 2.0).clamp(1.0, layout.width - width - 1.0);
         let bubble = rect(left, 1.0, left + width, 1.0 + LABEL_HEIGHT);
-        target.fill(bubble, 8.0, &DOCK_BACKGROUND);
-        target.outline(bubble, 8.0, &DOCK_BORDER);
+        target.fill(bubble, 8.0, &SOLID_TINT);
+        target.outline(bubble, 8.0, &EDGE_LINE);
         // One extra pixel, so rounding never cuts off the last letter.
         let text = rect(left + PADDING, bubble.top, bubble.right - PADDING + 1.0, bubble.bottom);
         target.text(name, &self.title, text);
     }
 }
 
-impl Target {
-    fn fill(&self, rect: D2D_RECT_F, radius: f32, color: &D2D1_COLOR_F) {
-        let shape = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
-        unsafe {
-            self.brush.SetColor(color);
-            self.render.FillRoundedRectangle(&shape, &self.brush);
+fn draw_icon(target: &Target, task: &mut Task, area: D2D_RECT_F) {
+    unsafe {
+        if task.bitmap.is_none() {
+            let Some(image) = &task.icon else { return };
+            task.bitmap = target.render.CreateBitmapFromWicBitmap(image, None).ok();
+        }
+        if let Some(bitmap) = &task.bitmap {
+            let mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+            target.render.DrawBitmap(bitmap, Some(&area), 1.0, mode, None);
         }
     }
-
-    fn outline(&self, area: D2D_RECT_F, radius: f32, color: &D2D1_COLOR_F) {
-        // Half a pixel in, so the one-pixel line lands inside the shape.
-        let rect = inset(area, 0.5);
-        let shape = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
-        unsafe {
-            self.brush.SetColor(color);
-            self.render.DrawRoundedRectangle(&shape, &self.brush, 1.0, None);
-        }
-    }
-
-    fn text(&self, text: &str, format: &IDWriteTextFormat, area: D2D_RECT_F) {
-        unsafe {
-            self.brush.SetColor(&TEXT);
-            self.render.DrawText(
-                &HSTRING::from(text),
-                format,
-                &area,
-                &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
-    }
-
-    fn icon(&self, task: &mut Task, area: D2D_RECT_F) {
-        unsafe {
-            if task.bitmap.is_none() {
-                let Some(image) = &task.icon else { return };
-                task.bitmap = self.render.CreateBitmapFromWicBitmap(image, None).ok();
-            }
-            if let Some(bitmap) = &task.bitmap {
-                let mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
-                self.render.DrawBitmap(bitmap, Some(&area), 1.0, mode, None);
-            }
-        }
-    }
-}
-
-fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left, top, right, bottom }
 }
 
 fn d2d(r: Rect) -> D2D_RECT_F {
     rect(r.left, r.top, r.right, r.bottom)
-}
-
-fn inset(r: D2D_RECT_F, by: f32) -> D2D_RECT_F {
-    rect(r.left + by, r.top + by, r.right - by, r.bottom - by)
 }

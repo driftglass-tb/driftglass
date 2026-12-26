@@ -5,9 +5,11 @@
 //! `{id, ok, value}` back. Only the page itself can do that: widgets written by
 //! users run in sandboxed frames.
 
+use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
+use crate::render::DOCK_RADIUS;
 use crate::widgets::{self, Widgets};
-use crate::{AnyResult, http, timer, weather};
+use crate::{AnyResult, http, settings, timer, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
@@ -58,6 +60,8 @@ struct Reply {
 
 thread_local! {
     static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+    /// Kept for as long as the window is.
+    static GLASS: RefCell<Option<(GlassMaker, Glass)>> = const { RefCell::new(None) };
     static STATS: RefCell<Option<Widgets>> = const { RefCell::new(None) };
     /// The page is loaded, and we're not closing.
     static READY: Cell<bool> = const { Cell::new(false) };
@@ -128,8 +132,18 @@ unsafe fn create_window() -> AnyResult<HWND> {
             lpszClassName: CLASS,
             ..Default::default()
         });
+        if settings::transparency_effects()
+            && let Ok(maker) = GlassMaker::new()
+            && let Ok(glass) = maker.make()
+        {
+            GLASS.set(Some((maker, glass)));
+        }
+        let glass_hwnd = GLASS.with_borrow(|glass| glass.as_ref().map(|(_, glass)| glass.hwnd()));
+        // Without a background of its own, so that the glass shows through.
+        let glass_style =
+            if has_glass() { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | glass_style,
             CLASS,
             w!("Widgets"),
             WS_POPUP | WS_CLIPCHILDREN,
@@ -137,12 +151,22 @@ unsafe fn create_window() -> AnyResult<HWND> {
             screen.bottom - pixels(BOTTOM_GAP) - height,
             width,
             height,
-            None,
+            glass_hwnd,
             None,
             Some(instance),
             None,
         )?;
-        let corners = DWMWCP_ROUND;
+        GLASS.with_borrow_mut(|glass| -> AnyResult<()> {
+            if let Some((_, glass)) = glass {
+                let mut area = RECT::default();
+                GetWindowRect(hwnd, &mut area)?;
+                glass.place(area, DOCK_RADIUS * monitor.dpi as f32 / 96.0, 1.0)?;
+                glass.set_visible(true);
+            }
+            Ok(())
+        })?;
+        // With glass, the page and the glass do the rounding, to match the docks.
+        let corners = if has_glass() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let size = size_of_val(&corners) as u32;
         let value = (&raw const corners).cast();
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, value, size);
@@ -151,6 +175,10 @@ unsafe fn create_window() -> AnyResult<HWND> {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4);
         Ok(hwnd)
     }
+}
+
+fn has_glass() -> bool {
+    GLASS.with_borrow(Option::is_some)
 }
 
 fn create_webview(hwnd: HWND) -> AnyResult<()> {
@@ -191,7 +219,8 @@ fn create_webview(hwnd: HWND) -> AnyResult<()> {
 
     unsafe {
         if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
-            let color = COREWEBVIEW2_COLOR { A: 255, R: 28, G: 28, B: 28 };
+            let opacity = if has_glass() { 0 } else { 255 };
+            let color = COREWEBVIEW2_COLOR { A: opacity, R: 28, G: 28, B: 28 };
             controller.SetDefaultBackgroundColor(color)?;
         }
         let mut area = RECT::default();
@@ -250,7 +279,12 @@ fn create_webview(hwnd: HWND) -> AnyResult<()> {
         }));
         webview.add_PermissionRequested(&on_permission, &mut token)?;
 
-        webview.NavigateToString(&HSTRING::from(PAGE))?;
+        let page = if has_glass() {
+            PAGE.replacen("<html>", "<html class=\"glass\">", 1)
+        } else {
+            PAGE.to_string()
+        };
+        webview.NavigateToString(&HSTRING::from(page))?;
     }
     CONTROLLER.set(Some(controller));
     Ok(())
@@ -296,6 +330,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 /// Hides at once, and ends after the page's last save has arrived.
 fn close(hwnd: HWND) {
     READY.set(false);
+    GLASS.with_borrow_mut(|glass| {
+        if let Some((_, glass)) = glass {
+            glass.remove();
+        }
+    });
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         SetTimer(Some(hwnd), CLOSE_TIMER, CLOSE_DELAY_MS, None);
@@ -343,14 +382,15 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         "stats" => Ok(stats()),
         "open" => open(&text("target")),
         "startTimer" => {
-            if timer::start(&text("timer"), number("endsAt") as u64) {
+            if timer::start(&text("timer"), &text("plan")) {
                 done()
             } else {
                 Err("Could not start the timer.".into())
             }
         }
-        "cancelTimer" => {
-            timer::cancel(&text("timer"));
+        "timerState" => Ok(timer::state(&text("timer"))),
+        "timerCommand" => {
+            timer::command(&text("timer"), &text("command"));
             done()
         }
         "close" => {

@@ -3,10 +3,11 @@
 
 use crate::aim::{Aim, Point};
 use crate::dock::{Dock, FRAME_TIMER, MOUSE_LEFT};
+use crate::glass::{Glass, GlassMaker};
 use crate::icons::IconLoader;
 use crate::layout::{CORNER_ZONE, EDGE_ZONE_HEIGHT, HINT_ZONE, Item, Kind, Layout};
 use crate::monitor::{Monitor, Reservation};
-use crate::render::{Renderer, View};
+use crate::render::{DOCK_RADIUS, Renderer, View};
 use crate::settings::{self, Style};
 use crate::weather::Weather;
 use crate::widgets::Widgets;
@@ -69,6 +70,9 @@ pub struct Task {
 
 struct Bar {
     docks: [Dock; 3],
+    /// Windows' transparency effects are on.
+    transparency: bool,
+    _glass_maker: Option<GlassMaker>,
     widgets: Widgets,
     renderer: Renderer,
     icons: IconLoader,
@@ -128,7 +132,8 @@ pub fn create() -> AnyResult<HWND> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let new_window = |title| CreateWindowExW(
+        let glass_maker = GlassMaker::new().ok();
+        let new_window = |title, owner| CreateWindowExW(
             // Never takes focus, so clicking a task knows which window was active.
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class.lpszClassName,
@@ -138,19 +143,28 @@ pub fn create() -> AnyResult<HWND> {
             0,
             0,
             0,
-            None,
+            owner,
             None,
             Some(instance),
             None,
         );
-        let hwnd = new_window(w!("Taskbar App"))?;
-        let clock = new_window(w!("Taskbar App clock"))?;
-        let widgets = new_window(w!("Taskbar App widgets"))?;
+        let new_dock = |title| -> windows::core::Result<Dock> {
+            let glass = glass_maker.as_ref().and_then(|maker| maker.make().ok());
+            Ok(Dock::new(new_window(title, glass.as_ref().map(Glass::hwnd))?, glass))
+        };
+        let docks = [
+            new_dock(w!("Taskbar App"))?,
+            new_dock(w!("Taskbar App clock"))?,
+            new_dock(w!("Taskbar App widgets"))?,
+        ];
+        let hwnd = docks[MAIN].hwnd;
         RegisterHotKey(Some(hwnd), 1, HOTKEY_MODIFIERS | MOD_NOREPEAT, HOTKEY_KEY.0 as u32)
             .map_err(|_| format!("Could not register {HOTKEY_TEXT}; another app is using it."))?;
 
         let bar = Bar {
-            docks: [Dock::new(hwnd), Dock::new(clock), Dock::new(widgets)],
+            docks,
+            transparency: settings::transparency_effects(),
+            _glass_maker: glass_maker,
             widgets: Widgets::new(),
             renderer: Renderer::new()?,
             icons: IconLoader::new()?,
@@ -240,6 +254,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             });
         }
         WM_HOTKEY => switch_taskbar(),
+        WM_SETTINGCHANGE => {
+            with_bar(|bar| {
+                let on = settings::transparency_effects();
+                if bar.transparency != on {
+                    bar.transparency = on;
+                    bar.redraw_all();
+                }
+            });
+        }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // Position and scale are both handled when drawing.
         WM_DPICHANGED => {}
@@ -620,6 +643,7 @@ impl Bar {
             time: &self.time,
             date: &self.date,
             widgets: &self.widgets,
+            glass: self.transparency && dock.glass.is_some(),
         };
         let (eased, hwnd) = (dock.eased(), dock.hwnd);
         let dpi = monitor.dpi as f32;
@@ -641,6 +665,23 @@ impl Bar {
             Kind::Bar => (0, 1.0),
         };
         let _ = image.present(hwnd, x, y + slide, opacity);
+
+        let has_glass = view.glass && layout.kind == Kind::Dock;
+        if let Some(glass) = &mut dock.glass {
+            let pixels = |dips: f32| (dips * dpi / 96.0).round() as i32;
+            let panel = layout.panel;
+            let area = RECT {
+                left: x + pixels(panel.left),
+                top: y + slide + pixels(panel.top),
+                right: x + pixels(panel.right),
+                bottom: y + slide + pixels(panel.bottom),
+            };
+            if has_glass && glass.place(area, DOCK_RADIUS * dpi / 96.0, opacity).is_ok() {
+                glass.set_visible(unsafe { IsWindowVisible(hwnd) }.as_bool());
+            } else {
+                glass.remove();
+            }
+        }
     }
 
     fn layout(&self, index: usize, monitor: &Monitor) -> Layout {

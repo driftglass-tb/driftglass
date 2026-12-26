@@ -1,5 +1,6 @@
 //! One of our windows, and whether it's fully out or tucked away.
 
+use crate::glass::Glass;
 use crate::layout::Item;
 use crate::surface::Surface;
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ pub const MOUSE_LEFT: u32 = WM_MOUSELEAVE;
 pub struct Dock {
     pub hwnd: HWND,
     pub surface: Option<Surface>,
+    /// Missing if this PC can't do it; the dock is then more opaque.
+    pub glass: Option<Glass>,
     pub hover: Option<Item>,
     pub pressed: Option<Item>,
     pub needs_redraw: bool,
@@ -31,10 +34,11 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub fn new(hwnd: HWND) -> Self {
+    pub fn new(hwnd: HWND, glass: Option<Glass>) -> Self {
         Self {
             hwnd,
             surface: None,
+            glass,
             hover: None,
             pressed: None,
             needs_redraw: true,
@@ -111,6 +115,9 @@ impl Dock {
     }
 
     pub fn set_visible(&self, visible: bool) {
+        if let Some(glass) = &self.glass {
+            glass.set_visible(visible);
+        }
         unsafe {
             if IsWindowVisible(self.hwnd).as_bool() != visible {
                 let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });

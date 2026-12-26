@@ -32,9 +32,15 @@ If the Windows taskbar is ever left hidden, run `taskbar-app.exe --restore`.
 ## Widgets panel
 
 The grid button in the left dock opens the widgets panel, and the weather opens the
-forecast. **Arrange** moves, resizes and removes widgets. **Add widget** has ready-made
-ones, and lets you make your own with a form or in HTML, CSS and JavaScript.
+forecast. **Add widget** has ready-made ones, and lets you make your own with a form or
+in HTML, CSS and JavaScript.
 
+**Arrange** lets you drag widgets around, pull a corner to resize them, or remove them.
+With the keyboard, use the arrow keys, Enter and Delete.
+
+- The timer opens a small round window that stays on top and can be dragged anywhere. It
+  counts a Pomodoro cycle (focus, breaks, and a longer break every fourth round) or a
+  plain time, and carries on when the panel is closed.
 - Widgets written in code run in a sandbox. They can use the internet, but can't reach
   files, programs or other widgets. `widget.save(value)` and `widget.load()` remember
   one value per widget.

@@ -147,24 +147,24 @@ impl Layout {
         }
     }
 
-    /// CPU, memory, weather and the panel button. Sits in the bottom left corner.
+    /// The panel button, weather, memory and CPU. Sits in the bottom left corner.
     pub fn widgets_dock() -> Self {
         let panel_width = 2.0 * EDGE + 2.0 * METER_WIDTH + WEATHER_WIDTH + DOCK_CELL;
         let panel = Rect::new(DOCK_GAP, DOCK_LABEL_SPACE, panel_width, DOCK_HEIGHT);
-        let cpu = Rect::new(panel.left + EDGE, panel.top, METER_WIDTH, DOCK_HEIGHT);
-        let memory = Rect::new(cpu.right, panel.top, METER_WIDTH, DOCK_HEIGHT);
-        let weather = Rect::new(memory.right, panel.top, WEATHER_WIDTH, DOCK_HEIGHT);
-        let more = Rect::new(weather.right, panel.top, DOCK_CELL, DOCK_HEIGHT);
+        let more = Rect::new(panel.left + EDGE, panel.top, DOCK_CELL, DOCK_HEIGHT);
+        let weather = Rect::new(more.right, panel.top, WEATHER_WIDTH, DOCK_HEIGHT);
+        let memory = Rect::new(weather.right, panel.top, METER_WIDTH, DOCK_HEIGHT);
+        let cpu = Rect::new(memory.right, panel.top, METER_WIDTH, DOCK_HEIGHT);
         Self {
             kind: Kind::Dock,
             width: panel.right,
             height: panel.bottom + DOCK_MARGIN,
             panel,
             items: vec![
-                (Item::Cpu, cpu),
-                (Item::Memory, memory),
-                (Item::Weather, weather),
                 (Item::Widgets, more),
+                (Item::Weather, weather),
+                (Item::Memory, memory),
+                (Item::Cpu, cpu),
             ],
         }
     }

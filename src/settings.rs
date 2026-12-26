@@ -5,6 +5,8 @@ use windows::core::{PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\TaskbarApp");
 const STYLE: PCWSTR = w!("FullWidthBar");
+const TIMER_X: PCWSTR = w!("TimerX");
+const TIMER_Y: PCWSTR = w!("TimerY");
 const NO_FULLSCREEN_TIME: PCWSTR = w!("HideTimeInFullscreen");
 /// Only present while we have changed the Windows taskbar's own setting.
 const ORIGINAL_AUTO_HIDE: PCWSTR = w!("OriginalAutoHide");
@@ -28,12 +30,28 @@ pub fn save_style(style: Style) {
     write(STYLE, (style == Style::Bar) as u32);
 }
 
+/// Windows' own "Transparency effects" setting.
+pub fn transparency_effects() -> bool {
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    read_from(key, w!("EnableTransparency")) != Some(0)
+}
+
 pub fn fullscreen_time() -> bool {
     read(NO_FULLSCREEN_TIME) != Some(1)
 }
 
 pub fn save_fullscreen_time(show: bool) {
     write(NO_FULLSCREEN_TIME, !show as u32);
+}
+
+/// Where the last timer window was left, in pixels.
+pub fn timer_position() -> Option<(i32, i32)> {
+    Some((read(TIMER_X)? as i32, read(TIMER_Y)? as i32)) // negative on some monitors
+}
+
+pub fn save_timer_position(x: i32, y: i32) {
+    write(TIMER_X, x as u32);
+    write(TIMER_Y, y as u32);
 }
 
 pub fn original_auto_hide() -> Option<bool> {
@@ -50,11 +68,15 @@ pub fn set_original_auto_hide(value: Option<bool>) {
 }
 
 fn read(name: PCWSTR) -> Option<u32> {
+    read_from(KEY, name)
+}
+
+fn read_from(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut size = size_of::<u32>() as u32;
     let data = Some((&raw mut value).cast());
     let flags = RRF_RT_REG_DWORD;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, name, flags, None, data, Some(&mut size)) }
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, flags, None, data, Some(&mut size)) }
         .is_ok()
         .then_some(value)
 }

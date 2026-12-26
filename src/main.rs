@@ -4,26 +4,27 @@ mod aim;
 mod app_windows;
 mod autostart;
 mod bar;
+mod canvas;
 mod dock;
+mod glass;
 mod http;
 mod icons;
 mod layout;
 mod monitor;
 mod panel;
+mod pomodoro;
 mod render;
 mod settings;
 mod surface;
 mod taskbar;
 mod timer;
+mod watchdog;
 mod weather;
 mod widgets;
 
-use std::process::Command;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::Threading::{
-    CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -41,17 +42,19 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // Manual rescue if the Windows taskbar is ever left hidden.
         ["--restore"] => taskbar::show(),
-        ["--watchdog", pid] => {
-            wait_for_exit(pid.parse().unwrap_or(0));
-            taskbar::show();
-        }
+        ["--watchdog", pid] => watchdog::run(pid.parse().unwrap_or(0)),
         // The widgets panel, opened by the dock.
         ["--panel", view] => {
             if let Err(error) = panel::run(view) {
                 show_error(&error.to_string());
             }
         }
-        ["--timer", id, ends_at] => timer::wait(id, ends_at.parse().unwrap_or(0)),
+        // A timer window, opened by the panel.
+        ["--timer", id, ref plan @ ..] => {
+            if let Err(error) = timer::run(id, plan) {
+                show_error(&error.to_string());
+            }
+        }
         _ => {
             let result = run();
             taskbar::show();
@@ -77,22 +80,10 @@ fn run() -> AnyResult<()> {
     }
     let hwnd = bar::create()?;
 
-    // A second process that brings the Windows taskbar back however we end,
-    // including a crash or being killed. Nothing is hidden until it's running.
-    Command::new(std::env::current_exe()?)
-        .args(["--watchdog", &std::process::id().to_string()])
-        .spawn()?;
+    // Nothing is hidden until this is running.
+    watchdog::start()?;
 
     weather::start();
     bar::run(hwnd);
     Ok(())
-}
-
-fn wait_for_exit(pid: u32) {
-    unsafe {
-        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(process, INFINITE);
-            let _ = CloseHandle(process);
-        }
-    }
 }
