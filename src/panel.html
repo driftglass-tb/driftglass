@@ -1,0 +1,712 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Widgets</title>
+<style>
+  :root { color-scheme: dark; --bg: #1c1c1c; --card: #292929; --line: #ffffff1f; --soft: #ffffff14;
+          --text: #fff; --dim: #ffffffa6; --accent: #61ccff; --bad: #ff7359; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; overflow: hidden; user-select: none; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { background: var(--soft); border: 1px solid transparent; border-radius: 6px; padding: 5px 11px; }
+  button:hover { background: #ffffff26; }
+  button.main { background: var(--accent); color: #06222f; font-weight: 600; }
+  button.main:hover { background: #8adaff; }
+  button.plain { background: none; padding: 4px 7px; }
+  button.plain:hover { background: var(--soft); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .4; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input, select, textarea { background: #00000040; border: 1px solid var(--line); border-radius: 6px;
+         padding: 6px 8px; min-width: 0; user-select: text; }
+  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
+  ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: #ffffff30; border-radius: 5px;
+         border: 2px solid transparent; background-clip: content-box; }
+  header { display: flex; align-items: center; gap: 8px; padding: 14px 20px 10px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; } h2 { font-size: 15px; margin: 0; }
+  .gap { flex: 1; } .dim { color: var(--dim); } .bad { color: var(--bad); }
+  .row { display: flex; align-items: center; gap: 8px; } .col { display: flex; flex-direction: column; gap: 8px; }
+  .scroll { overflow: auto; min-height: 0; } .fill { flex: 1; min-height: 0; min-width: 0; }
+  .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 20px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 168px; gap: 12px;
+          grid-auto-flow: row dense; }
+  .card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 11px 13px; display: flex; flex-direction: column; gap: 7px; overflow: hidden; min-width: 0; }
+  .card.wide { grid-column: span 2; } .card.large { grid-column: span 2; grid-row: span 2; }
+  .card.html { padding: 0; }
+  .card > .top { display: flex; align-items: center; min-height: 22px; }
+  .card > .top b { font-weight: 600; font-size: 12px; } .card > .top button { font-size: 11px; padding: 2px 7px; }
+  iframe { border: 0; width: 100%; height: 100%; display: block; background: transparent; color-scheme: dark; }
+  .cover { position: absolute; inset: 0; background: #151515d9; display: flex; flex-direction: column;
+           align-items: center; justify-content: center; gap: 9px; cursor: grab; text-align: center; padding: 8px; }
+  .cover .row { flex-wrap: wrap; justify-content: center; gap: 5px; } .card.dragging { opacity: .35; }
+  .card.target { border-color: var(--accent); }
+  .big { font-size: 32px; font-weight: 300; line-height: 1; } .huge { font-size: 62px; font-weight: 200; line-height: 1; }
+  .hours { display: flex; gap: 4px; overflow: auto hidden; padding-bottom: 6px; flex: none; }
+  .fill > .hours { overflow: hidden; padding: 0; } .fill > .hours .hour { gap: 1px; }
+  .hour { flex: 1 0 44px; text-align: center; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .hour span:nth-child(2) { font-size: 18px; } .rain { color: var(--accent); font-size: 11px; min-height: 15px; }
+  .day { display: grid; grid-template-columns: 90px 30px 48px 40px 1fr 40px; align-items: center; gap: 8px; padding: 7px 0;
+         border-top: 1px solid var(--line); } .day:first-child { border: 0; }
+  .range { position: relative; height: 5px; border-radius: 3px; background: var(--soft); }
+  .range i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #61ccff, #ffc861); }
+  textarea.note { flex: 1; resize: none; background: none; border: 0; padding: 0; outline: none; line-height: 1.45; }
+  .todo { display: flex; align-items: center; gap: 8px; padding: 3px 0; } .todo.done span { opacity: .5; text-decoration: line-through; }
+  .todo button { visibility: hidden; } .todo:hover button, .todo button:focus-visible { visibility: visible; }
+  .month { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; gap: 1px; flex: 1; align-items: center; }
+  .month span { padding: 3px 0; border-radius: 6px; } .month .today { background: var(--accent); color: #06222f; font-weight: 600; }
+  .month .other { opacity: .3; }
+  .meter { height: 5px; border-radius: 3px; background: var(--soft); overflow: hidden; } .meter i { display: block; height: 100%; background: var(--accent); }
+  canvas { width: 100%; flex: 1; min-height: 0; border-radius: 6px; background: #00000033; }
+  .link { text-align: left; background: var(--soft); flex: none; }
+  dialog { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px;
+           width: 680px; max-width: 94vw; max-height: 92vh; } dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+  dialog::backdrop { background: #000000a0; }
+  .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .option { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
+  .option > .icon { font-size: 22px; } label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+  label.field > * { color: var(--text); font-size: 13px; }
+  .code { font: 12px/1.5 Consolas, monospace; resize: none; height: 330px; white-space: pre; tab-size: 2; }
+  .preview { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; flex: none; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #444; border-radius: 8px;
+           padding: 8px 14px; opacity: 0; pointer-events: none; transition: opacity .15s; } #toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<header id="bar"></header>
+<main id="main"></main>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- helpers
+
+/** Builds an element. Text is always added as text, never as HTML. */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key === 'class') el.className = value;
+    else if (key === 'style') el.style.cssText = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key in el) el[key] = value;
+    else el.setAttribute(key, value);
+  }
+  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+  return el;
+}
+const $ = id => document.getElementById(id);
+const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+const waiting = new Map();
+let lastCall = 0;
+function call(name, args) {
+  return new Promise((resolve, reject) => {
+    const id = ++lastCall;
+    waiting.set(id, { resolve, reject });
+    window.chrome.webview.postMessage({ ...args, id, call: name });
+  });
+}
+window.chrome.webview.addEventListener('message', ({ data }) => {
+  if (data.event === 'view') return show(data.view);
+  const promise = waiting.get(data.id);
+  waiting.delete(data.id);
+  if (promise) data.ok ? promise.resolve(data.value) : promise.reject(new Error(data.value));
+});
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2600);
+}
+const openApp = target => call('open', { target }).catch(e => toast(e.message));
+/** Small button that opens the matching Windows app. */
+const appButton = (name, target) =>
+  h('button', { class: 'plain dim', title: `Open ${name}`, onclick: () => openApp(target) }, `${name} ↗`);
+/** Runs `tick` now and every `ms`, until the returned function is called. */
+function every(ms, tick) { tick(); const t = setInterval(tick, ms); return () => clearInterval(t); }
+
+// ---------------------------------------------------------------- saved state
+
+let state, locale = 'en-GB', view = 'widgets', editing = false;
+const DEFAULTS = () => ({
+  version: 1,
+  widgets: ['weather:wide', 'calendar:large', 'todo:small', 'timer:small', 'system:wide', 'notes:wide']
+    .map(w => { const [type, size] = w.split(':'); return { id: newId(), type, size, data: {} }; }),
+  custom: [],
+});
+let saving;
+function save() { clearTimeout(saving); saving = setTimeout(saveNow, 120); }
+function saveNow() {
+  clearTimeout(saving);
+  saving = undefined;
+  call('save', { state: JSON.stringify(state) }).catch(() => toast('Your changes could not be saved.'));
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && saving) saveNow(); });
+window.addEventListener('blur', () => { if (saving) saveNow(); });
+
+// ---------------------------------------------------------------- weather
+
+function sky(code, day = 1) {
+  if (code === 0) return day ? ['☀️', 'Sunny'] : ['🌙', 'Clear'];
+  if (code <= 2) return [day ? '⛅' : '☁️', 'Some cloud'];
+  if (code === 3) return ['☁️', 'Cloudy'];
+  if (code <= 48) return ['🌫️', 'Fog'];
+  if (code <= 57) return ['🌧️', 'Drizzle'];
+  if (code <= 67) return ['🌧️', 'Rain'];
+  if (code <= 77 || code === 85 || code === 86) return ['❄️', 'Snow'];
+  if (code <= 82) return ['🌧️', 'Showers'];
+  return ['⛈️', 'Storms'];
+}
+let forecastRequest, forecastTime = 0;
+function forecast() {
+  if (!forecastRequest || Date.now() - forecastTime > 15 * 60e3) {
+    forecastTime = Date.now();
+    forecastRequest = call('forecast').then(JSON.parse);
+    forecastRequest.catch(() => { forecastRequest = undefined; });
+  }
+  return forecastRequest;
+}
+const degrees = value => `${Math.round(value)}°`;
+/** Forecast times are local to the place, without a time zone. */
+const clockTime = iso => new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+function nextHours(f, count) {
+  const start = Math.max(0, f.hourly.time.findIndex(t => t >= f.current.time.slice(0, 13)));
+  return f.hourly.time.slice(start, start + count).map((time, i) => ({
+    time: i ? clockTime(time) : 'Now',
+    icon: sky(f.hourly.weather_code[start + i], f.hourly.is_day[start + i])[0],
+    temp: degrees(f.hourly.temperature_2m[start + i]),
+    rain: f.hourly.precipitation_probability[start + i] ?? 0,
+  }));
+}
+const hourStrip = hours => h('div', { class: 'hours' }, hours.map(x => h('div', { class: 'hour' },
+  h('span', { class: 'dim' }, x.time), h('span', {}, x.icon), h('b', {}, x.temp),
+  h('span', { class: 'rain' }, x.rain >= 10 ? `${x.rain}%` : ''))));
+function weatherError(error, retry) {
+  const off = error.message === 'no-location';
+  return h('div', { class: 'col' },
+    h('span', { class: 'dim' }, off ? 'Windows location is turned off, so there’s no local forecast.'
+                                    : 'The forecast couldn’t be loaded.'),
+    h('div', { class: 'row' },
+      off && h('button', { onclick: () => openApp('location-settings') }, 'Location settings'),
+      h('button', { onclick: retry }, 'Try again')));
+}
+
+function showForecast() {
+  const body = h('div', { class: 'col', style: 'gap:14px' }, h('span', { class: 'dim' }, 'Loading the forecast…'));
+  $('main').replaceChildren(body);
+  forecast().then(f => {
+    const c = f.current, d = f.daily, [icon, text] = sky(c.weather_code, c.is_day);
+    const low = Math.min(...d.temperature_2m_min), high = Math.max(...d.temperature_2m_max);
+    const at = t => 100 * (t - low) / Math.max(1, high - low);
+    const fact = (name, value) => h('div', { class: 'col', style: 'gap:2px' }, h('span', { class: 'dim' }, name), h('b', {}, value));
+    body.replaceChildren(
+      h('div', { class: 'card', style: 'padding:18px 20px' },
+        h('div', { class: 'row', style: 'gap:20px' },
+          h('span', { style: 'font-size:56px' }, icon),
+          h('span', { class: 'huge' }, degrees(c.temperature_2m)),
+          h('div', { class: 'col', style: 'gap:2px' }, h('h2', {}, text),
+            h('span', { class: 'dim' }, `High ${degrees(d.temperature_2m_max[0])}, low ${degrees(d.temperature_2m_min[0])}`)),
+          h('div', { class: 'gap' }),
+          h('div', { style: 'display:grid;grid-template-columns:auto auto auto;gap:10px 22px' },
+            fact('Feels like', degrees(c.apparent_temperature)), fact('Wind', `${Math.round(c.wind_speed_10m)} ${f.current_units.wind_speed_10m.replace('mp/h', 'mph')}`),
+            fact('Humidity', `${c.relative_humidity_2m}%`), fact('Rain today', `${d.precipitation_probability_max[0] ?? 0}%`),
+            fact('Sunrise', clockTime(d.sunrise[0])), fact('Sunset', clockTime(d.sunset[0]))))),
+      h('div', { class: 'card' }, h('b', {}, 'Next 24 hours'), hourStrip(nextHours(f, 24))),
+      h('div', { class: 'card', style: 'gap:2px' }, h('b', {}, 'Next 7 days'), h('div', {}, d.time.map((day, i) => h('div', { class: 'day' },
+        h('span', {}, i ? new Date(day + 'T12:00').toLocaleDateString(locale, { weekday: 'long' }) : 'Today'),
+        h('span', { style: 'font-size:18px' }, sky(d.weather_code[i])[0]),
+        h('span', { class: 'rain' }, (d.precipitation_probability_max[i] ?? 0) >= 10 ? `${d.precipitation_probability_max[i]}%` : ''),
+        h('span', { class: 'dim', style: 'text-align:right' }, degrees(d.temperature_2m_min[i])),
+        h('div', { class: 'range' }, h('i', { style: `left:${at(d.temperature_2m_min[i])}%;right:${100 - at(d.temperature_2m_max[i])}%` })),
+        h('span', {}, degrees(d.temperature_2m_max[i])))))),
+      h('div', { class: 'row dim' }, 'Weather data by Open-Meteo.com, for your approximate location.', h('div', { class: 'gap' }), appButton('Weather app', 'weather')));
+  }, error => body.replaceChildren(weatherError(error, showForecast)));
+}
+
+// ---------------------------------------------------------------- ready-made widgets
+// Each has render(body, widget, top), which may return a function to stop it.
+
+const TYPES = {
+  weather: { name: 'Weather', icon: '⛅', about: 'Now and the next few hours', size: 'wide',
+    render(body, w) {
+      const load = () => forecast().then(f => {
+        const [icon, text] = sky(f.current.weather_code, f.current.is_day);
+        const now = h('div', { class: 'row' }, h('span', { style: 'font-size:22px;line-height:1.2' }, icon),
+          h('span', { class: 'big', style: 'font-size:26px' }, degrees(f.current.temperature_2m)), h('span', { class: 'dim cut' }, text));
+        body.replaceChildren(now, w.size === 'small'
+          ? h('span', { class: 'dim' }, `High ${degrees(f.daily.temperature_2m_max[0])}, low ${degrees(f.daily.temperature_2m_min[0])}`)
+          : hourStrip(nextHours(f, 6)),
+          w.size === 'large' && h('div', { class: 'scroll' }, f.daily.time.slice(1, 5).map((day, i) => h('div', { class: 'row', style: 'padding:3px 0' },
+            h('span', { class: 'gap' }, new Date(day + 'T12:00').toLocaleDateString(locale, { weekday: 'long' })), sky(f.daily.weather_code[i + 1])[0],
+            h('span', { class: 'dim' }, degrees(f.daily.temperature_2m_min[i + 1])), degrees(f.daily.temperature_2m_max[i + 1])))) || '');
+      }, error => body.replaceChildren(weatherError(error, load)));
+      body.append(h('span', { class: 'dim' }, 'Loading…'));
+      return every(15 * 60e3, load);
+    },
+    top: () => h('button', { class: 'plain dim', onclick: () => show('weather') }, 'Full forecast') },
+
+  notes: { name: 'Notes', icon: '📝', about: 'A quick notepad', size: 'wide', keeps: w => w.data.text,
+    render(body, w) {
+      body.append(h('textarea', { class: 'note', placeholder: 'Write a note…', spellcheck: false, value: w.data.text || '',
+        oninput: e => { w.data.text = e.target.value; save(); } }));
+    },
+    top: () => appButton('Sticky Notes', 'sticky-notes') },
+
+  todo: { name: 'To-do', icon: '✅', about: 'A simple checklist', size: 'small', keeps: w => w.data.items?.length,
+    render(body, w) {
+      const items = w.data.items ||= [];
+      const list = h('div', { class: 'scroll fill' });
+      const draw = () => list.replaceChildren(...items.map((item, i) => h('div', { class: 'todo' + (item.done ? ' done' : '') },
+        h('input', { type: 'checkbox', checked: item.done, 'aria-label': item.text, onchange: e => { item.done = e.target.checked; save(); draw(); } }),
+        h('span', { class: 'cut gap', title: item.text }, item.text),
+        h('button', { class: 'plain', title: 'Remove', onclick: () => { items.splice(i, 1); save(); draw(); } }, '✕'))));
+      draw();
+      body.append(list, h('input', { placeholder: 'Add a task…', onkeydown: e => {
+        const text = e.target.value.trim();
+        if (e.key !== 'Enter' || !text) return;
+        items.push({ text, done: false }); e.target.value = ''; save(); draw(); list.scrollTop = list.scrollHeight;
+      } }));
+    },
+    top: () => appButton('To Do', 'to-do') },
+
+  calendar: { name: 'Calendar', icon: '📅', about: 'A month at a time', size: 'large',
+    render(body, w) {
+      const first = new Intl.Locale(locale).getWeekInfo?.().firstDay ?? 1;
+      let offset = 0;
+      const draw = () => {
+        const today = new Date(), month = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+        const start = new Date(month); start.setDate(1 - (month.getDay() - first + 7) % 7);
+        if (w.size === 'small') {
+          return body.replaceChildren(h('div', { class: 'gap' }), h('span', { style: 'color:var(--accent);font-weight:600' }, today.toLocaleDateString(locale, { weekday: 'long' })),
+            h('span', { class: 'huge' }, String(today.getDate())), h('span', { class: 'dim' }, today.toLocaleDateString(locale, { month: 'long', year: 'numeric' })), h('div', { class: 'gap' }));
+        }
+        // The wide size only has room for this week and the next.
+        const isWide = w.size === 'wide';
+        if (isWide) start.setTime(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (today.getDay() - first + 7) % 7).getTime());
+        const days = Array.from({ length: isWide ? 14 : 42 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
+        body.replaceChildren(
+          h('div', { class: 'row' }, h('h2', { class: 'gap' }, month.toLocaleDateString(locale, { month: 'long', year: 'numeric' })),
+            offset !== 0 && h('button', { class: 'plain dim', onclick: () => { offset = 0; draw(); } }, 'Today'),
+            !isWide && h('button', { class: 'plain', title: 'Previous month', onclick: () => { offset--; draw(); } }, '‹'),
+            !isWide && h('button', { class: 'plain', title: 'Next month', onclick: () => { offset++; draw(); } }, '›')),
+          h('div', { class: 'month' },
+            days.slice(0, 7).map(d => h('span', { class: 'dim' }, d.toLocaleDateString(locale, { weekday: 'narrow' }))),
+            days.map(d => h('span', { class: d.toDateString() === today.toDateString() ? 'today' : !isWide && d.getMonth() !== month.getMonth() ? 'other' : '' }, String(d.getDate())))));
+      };
+      // Redrawn now and then, so that "today" moves on at midnight.
+      return every(60e3, () => { if (!body.contains(document.activeElement)) draw(); });
+    },
+    top: () => appButton('Outlook', 'calendar') },
+
+  clocks: { name: 'World clocks', icon: '🌍', about: 'The time in other places', size: 'wide', keeps: w => w.data.zones?.length,
+    render(body, w) {
+      const zones = w.data.zones ||= ['America/New_York', 'Asia/Tokyo'];
+      const name = zone => zone.split('/').pop().replaceAll('_', ' ');
+      const list = h('div', { class: 'scroll fill' });
+      const draw = () => list.replaceChildren(...zones.map((zone, i) => h('div', { class: 'todo' }, h('span', { class: 'gap cut' }, name(zone)),
+        h('span', { class: 'dim' }, new Date().toLocaleDateString(locale, { weekday: 'short', timeZone: zone })),
+        h('b', { style: 'font-size:16px' }, new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', timeZone: zone })),
+        h('button', { class: 'plain', title: 'Remove', onclick: () => { zones.splice(i, 1); save(); draw(); } }, '✕'))));
+      body.append(list, h('select', { 'aria-label': 'Add a place', onchange: e => { zones.push(e.target.value); e.target.value = ''; save(); draw(); } },
+        h('option', { value: '' }, 'Add a place…'), Intl.supportedValuesOf('timeZone').map(z => h('option', { value: z }, z.replaceAll('_', ' ')))));
+      return every(5000, () => { if (!list.contains(document.activeElement)) draw(); });
+    },
+    top: () => appButton('Clock', 'clock') },
+
+  system: { name: 'System', icon: '📈', about: 'CPU, memory and disk space', size: 'wide',
+    render(body, w) {
+      const cpu = [], memory = [], disks = h('div', { class: 'col', style: 'gap:5px' });
+      const chart = (name, data) => {
+        const label = h('span', {}), canvas = h('canvas', { 'aria-label': `${name} history` });
+        const draw = (value, text) => {
+          data.push(value); if (data.length > 60) data.shift();
+          label.textContent = text;
+          const scale = devicePixelRatio, W = canvas.width = canvas.clientWidth * scale, H = canvas.height = canvas.clientHeight * scale;
+          const g = canvas.getContext('2d'), x = i => W - (data.length - 1 - i) * W / 59, y = v => H - v * (H - 4) - 2;
+          g.beginPath(); data.forEach((v, i) => g.lineTo(x(i), y(v)));
+          g.strokeStyle = '#61ccff'; g.lineWidth = 1.5 * scale; g.stroke();
+          g.lineTo(W, H); g.lineTo(x(0), H); g.fillStyle = '#61ccff26'; g.fill();
+        };
+        return [h('div', { class: 'col fill', style: 'gap:4px' }, h('div', { class: 'row' }, h('span', { class: 'dim gap' }, name), label), canvas), draw];
+      };
+      const [cpuBox, drawCpu] = chart('CPU', cpu), [memoryBox, drawMemory] = chart('Memory', memory);
+      body.append(h('div', { class: 'row fill', style: 'align-items:stretch;gap:12px' }, cpuBox, w.size !== 'small' && memoryBox), disks);
+      const gb = bytes => bytes >= 1e12 ? `${(bytes / 2 ** 40).toFixed(1)} TB` : `${Math.round(bytes / 2 ** 30)} GB`;
+      let alive = true;
+      const stop = every(1000, () => call('stats').then(s => {
+        if (!alive) return;
+        drawCpu(s.cpu, `${Math.round(s.cpu * 100)}%`);
+        if (w.size !== 'small') { drawMemory(s.memory, `${Math.round(s.memory * 100)}%`); memoryBox.title = s.memoryText; }
+        disks.replaceChildren(...s.disks.slice(0, w.size === 'large' ? 6 : 1).map(d => h('div', { class: 'col', style: 'gap:3px' },
+          h('div', { class: 'row' }, h('span', { class: 'dim gap' }, d.name), h('span', {}, `${gb(d.total - d.used)} free`)),
+          h('div', { class: 'meter' }, h('i', { style: `width:${100 * d.used / d.total}%` })))));
+      }));
+      return () => { alive = false; stop(); };
+    },
+    top: () => appButton('Task Manager', 'task-manager') },
+
+  timer: { name: 'Timer', icon: '⏲️', about: 'Alerts you even if this is closed', size: 'small', keeps: w => w.data.endsAt > Date.now(),
+    onremove: w => { if (w.data.timer) call('cancelTimer', { timer: w.data.timer }); },
+    render(body, w) {
+      const start = minutes => {
+        if (!(minutes > 0 && minutes <= 1440)) return toast('Choose between 1 minute and 24 hours.');
+        const timer = newId(), endsAt = Date.now() + Math.round(minutes * 60e3);
+        call('startTimer', { timer, endsAt }).then(() => { Object.assign(w.data, { timer, endsAt }); save(); draw(); }, e => toast(e.message));
+      };
+      const cancel = () => { call('cancelTimer', { timer: w.data.timer }); w.data.endsAt = 0; save(); draw(); };
+      let left;
+      const draw = () => {
+        left = undefined;
+        if (w.data.endsAt > Date.now()) {
+          left = h('span', { class: 'big' });
+          body.replaceChildren(h('div', { class: 'gap' }), left, h('span', { class: 'dim' }, `Ends at ${new Date(w.data.endsAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}`),
+            h('div', { class: 'gap' }), h('button', { onclick: cancel }, 'Cancel'));
+          tick();
+        } else {
+          const minutes = h('input', { type: 'number', min: 1, max: 1440, value: w.data.minutes || 10, 'aria-label': 'Minutes', class: 'fill',
+            onkeydown: e => { if (e.key === 'Enter') go(); } });
+          const go = () => { w.data.minutes = +minutes.value; start(+minutes.value); };
+          body.replaceChildren(h('div', { class: 'row', style: 'gap:5px' }, [5, 15, 25].map(m => h('button', { class: 'fill', style: 'padding:5px 0', onclick: () => start(m) }, `${m}m`))),
+            h('div', { class: 'row' }, minutes, h('span', { class: 'dim' }, 'min')), h('div', { class: 'gap' }), h('button', { class: 'main', onclick: go }, 'Start'));
+        }
+      };
+      const tick = () => {
+        if (!left) return;
+        const s = Math.ceil((w.data.endsAt - Date.now()) / 1000);
+        if (s <= 0) return draw();
+        left.textContent = (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      };
+      draw();
+      return every(250, tick);
+    },
+    top: () => appButton('Clock', 'clock') },
+
+  stopwatch: { name: 'Stopwatch', icon: '⏱️', about: 'Keeps going when this is closed', size: 'small',
+    render(body, w) {
+      const d = w.data, time = h('span', { class: 'big' }), button = h('button', { class: 'main fill' });
+      const total = () => (d.before || 0) + (d.since ? Date.now() - d.since : 0);
+      const tick = () => { const t = Math.floor(total() / 100), s = Math.floor(t / 10);
+        time.textContent = (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') + '.' + t % 10;
+        button.textContent = d.since ? 'Stop' : 'Start'; };
+      button.addEventListener('click', () => { if (d.since) { d.before = total(); d.since = 0; } else d.since = Date.now(); save(); tick(); });
+      body.append(h('div', { class: 'gap' }), time, h('div', { class: 'gap' }), h('div', { class: 'row' }, button,
+        h('button', { class: 'fill', onclick: () => { d.before = 0; d.since = 0; save(); tick(); } }, 'Reset')));
+      return every(100, tick);
+    },
+    top: () => appButton('Clock', 'clock') },
+};
+
+// ---------------------------------------------------------------- custom widgets made with the form
+
+const isWeb = url => /^https?:\/\/\S+$/i.test(url);
+const KINDS = {
+  links: { name: 'Links', about: 'Buttons that open websites',
+    fields: [['links', 'One link per line, as: name, address', 'lines', 'Example, https://example.com']],
+    check: c => (c.links || '').split('\n').filter(x => x.trim()).every(x => isWeb(x.slice(x.lastIndexOf(',') + 1).trim())) || 'Each line needs an address starting with https://',
+    render(body, c) {
+      body.append(h('div', { class: 'col scroll fill', style: 'gap:5px' }, (c.links || '').split('\n').filter(x => x.trim()).map(line => {
+        const comma = line.lastIndexOf(','), url = line.slice(comma + 1).trim();
+        return h('button', { class: 'link cut', title: url, onclick: () => openApp(url) }, comma > 0 ? line.slice(0, comma).trim() : url);
+      })));
+    } },
+  countdown: { name: 'Countdown', about: 'Days until a date',
+    fields: [['date', 'Date', 'date'], ['text', 'What it’s for', 'text', 'Holiday']],
+    check: c => !!c.date || 'Choose a date.',
+    render(body, c) {
+      return every(60e3, () => {
+        const now = new Date(), [y, m, d] = c.date.split('-').map(Number);
+        const days = Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+        body.replaceChildren(h('div', { class: 'gap' }), h('span', { class: 'big' }, days === 0 ? 'Today' : String(Math.abs(days))),
+          h('span', { class: 'dim' }, (days ? `${Math.abs(days) === 1 ? 'day' : 'days'} ${days > 0 ? 'until' : 'since'} ` : '') + (c.text || new Date(y, m - 1, d).toLocaleDateString(locale))), h('div', { class: 'gap' }));
+      });
+    } },
+  text: { name: 'Text', about: 'A fixed message or reminder',
+    fields: [['text', 'Text', 'lines', 'Drink some water']],
+    render(body, c) { body.append(h('div', { class: 'scroll fill', style: 'white-space:pre-wrap;font-size:15px;line-height:1.45' }, c.text || '')); } },
+  page: { name: 'Web page', about: 'Shows a site. Some sites don’t allow this',
+    fields: [['url', 'Address', 'text', 'https://example.com']],
+    check: c => isWeb(c.url || '') || 'The address must start with https://',
+    render(body, c) { body.append(h('iframe', { class: 'fill', title: c.url, sandbox: 'allow-scripts allow-same-origin allow-forms', src: c.url, style: 'border-radius:8px;background:#fff' })); } },
+  value: { name: 'Value from the web', about: 'One figure from a JSON address',
+    fields: [['url', 'JSON address', 'text', 'https://api.example.com/data'], ['path', 'Where the value is', 'text', 'prices.gbp or items[0].name'],
+             ['unit', 'Text after it (optional)', 'text', '%'], ['minutes', 'Refresh every (minutes)', 'number', '15']],
+    check: c => /^https:\/\/\S+$/i.test(c.url || '') || 'The address must start with https://',
+    render(body, c) {
+      const minutes = Math.max(1, +c.minutes || 15);
+      body.append(h('span', { class: 'dim' }, 'Loading…'));
+      return every(minutes * 60e3, () => call('fetch', { url: c.url }).then(JSON.parse).then(data => {
+        const value = (c.path || '').split(/[.[\]]+/).filter(Boolean).reduce((v, key) => v?.[key], data);
+        if (value === undefined || value === null || typeof value === 'object') throw new Error('There’s no single value at that place.');
+        const text = typeof value === 'number' ? value.toLocaleString(locale, { maximumFractionDigits: 4 }) : String(value);
+        body.replaceChildren(h('div', { class: 'gap' }), h('span', { class: text.length > 9 ? '' : 'big', style: 'overflow-wrap:anywhere' }, text + (c.unit || '')),
+          h('div', { class: 'gap' }), h('span', { class: 'dim' }, `Updated ${new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}`));
+      }).catch(e => body.replaceChildren(h('span', { class: 'dim' }, e instanceof SyntaxError ? 'That address didn’t return JSON.' : e.message))));
+    } },
+};
+
+// ---------------------------------------------------------------- custom widgets made with code
+// They run in a sandboxed frame with its own origin: no access to this page, to
+// files, or to other widgets. `widget.load()` and `widget.save()` are all they get.
+
+const FRAME_START = `<!doctype html><meta charset="utf-8"><style>
+:root{color-scheme:dark;--accent:#61ccff}html,body{height:100%;margin:0}
+body{box-sizing:border-box;padding:12px;color:#fff;font:13px "Segoe UI",sans-serif;overflow:auto}</style><script>
+const widget={save(value){parent.postMessage({widget:'save',value},'*')},
+load(){return new Promise(done=>{addEventListener('message',function got(e){if(e.source===parent&&e.data&&e.data.widget==='loaded'){removeEventListener('message',got);done(e.data.value)}});parent.postMessage({widget:'load'},'*')})}};
+<\/script>`;
+const frames = new Map();
+window.addEventListener('message', ({ source, data }) => {
+  for (const [frame, w] of frames) {
+    if (!frame.isConnected) { frames.delete(frame); continue; }
+    if (frame.contentWindow !== source || !data) continue;
+    if (data.widget === 'load') source.postMessage({ widget: 'loaded', value: w.data.saved ?? null }, '*');
+    if (data.widget === 'save') {
+      const json = JSON.stringify(data.value ?? null);
+      if (json.length > 100e3) return toast('That widget tried to save too much.');
+      w.data.saved = JSON.parse(json);
+      if (!w.preview) save();
+    }
+  }
+});
+function codeFrame(html, w) {
+  const frame = h('iframe', { title: 'Custom widget', sandbox: 'allow-scripts', srcdoc: FRAME_START + html });
+  frames.set(frame, w);
+  return frame;
+}
+const SAMPLE = `<h3 id="hi"></h3>
+<button id="b">Clicked 0 times</button>
+
+<style>
+  h3 { margin: 0 0 10px; font-weight: 600; }
+  button { background: var(--accent); border: 0;
+           border-radius: 6px; padding: 6px 12px; }
+</style>
+
+<script>
+  const hour = new Date().getHours();
+  hi.textContent = hour < 12 ? 'Good morning'
+                 : hour < 18 ? 'Good afternoon' : 'Good evening';
+
+  // widget.load() and widget.save() remember one value.
+  let count = 0;
+  const show = () => b.textContent = 'Clicked ' + count + ' times';
+  widget.load().then(saved => { count = saved || 0; show(); });
+  b.onclick = () => { count++; show(); widget.save(count); };
+<\/script>
+`;
+
+// ---------------------------------------------------------------- the grid
+
+const SIZES = { small: 'Small', wide: 'Wide', large: 'Large' };
+const customOf = w => w.type.startsWith('custom:') ? state.custom.find(c => c.id === w.type.slice(7)) : undefined;
+let stops = [];
+function stopAll() { stops.forEach(stop => stop()); stops = []; }
+
+function makeCard(w) {
+  const custom = customOf(w), type = TYPES[w.type];
+  const card = h('div', { class: `card ${w.size}` }), body = h('div', { class: 'col fill' });
+  let stop;
+  if (custom?.kind === 'code') { card.classList.add('html'); card.append(codeFrame(custom.html, w)); }
+  else {
+    const name = custom?.name ?? type?.name ?? 'Missing widget';
+    card.append(h('div', { class: 'top' }, h('b', { class: 'gap cut' }, name), type?.top?.()), body);
+    if (custom) stop = KINDS[custom.kind]?.render(body, custom.config);
+    else if (type) stop = type.render(body, w);
+    else body.append(h('span', { class: 'dim' }, 'This custom widget was deleted.'));
+  }
+  if (stop) stops.push(stop);
+  return card;
+}
+
+function showGrid() {
+  const grid = h('div', { class: 'grid' }, state.widgets.map((w, index) => {
+    const card = makeCard(w);
+    if (editing) addCover(card, w, index);
+    return card;
+  }));
+  $('main').replaceChildren(state.widgets.length ? grid
+    : h('div', { class: 'col dim', style: 'align-items:center;padding-top:200px' }, 'No widgets yet.', h('button', { class: 'main', onclick: showGallery }, 'Add a widget')));
+}
+
+function move(from, to) {
+  if (to < 0 || to >= state.widgets.length || from === to) return;
+  state.widgets.splice(to, 0, ...state.widgets.splice(from, 1));
+  save(); show('widgets');
+}
+let dragged;
+function addCover(card, w, index) {
+  const type = TYPES[w.type], name = customOf(w)?.name ?? type?.name ?? 'Missing widget';
+  const sizes = Object.keys(SIZES);
+  let sure = !(type?.keeps?.(w) || w.data.saved);
+  const remove = h('button', { class: 'danger', onclick: () => {
+    if (!sure) { sure = true; remove.textContent = 'Delete its contents?'; return; }
+    type?.onremove?.(w);
+    state.widgets.splice(state.widgets.indexOf(w), 1); save(); show('widgets');
+  } }, 'Remove');
+  card.draggable = true;
+  card.addEventListener('dragstart', e => { dragged = index; card.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', name); });
+  card.addEventListener('dragend', () => { dragged = undefined; card.classList.remove('dragging'); });
+  card.addEventListener('dragover', e => { if (dragged !== undefined) { e.preventDefault(); card.classList.add('target'); } });
+  card.addEventListener('dragleave', () => card.classList.remove('target'));
+  card.addEventListener('drop', e => { e.preventDefault(); if (dragged !== undefined) move(dragged, index); });
+  card.append(h('div', { class: 'cover' }, h('b', {}, name), h('div', { class: 'row' },
+    h('button', { title: 'Move earlier', disabled: index === 0, onclick: () => move(index, index - 1) }, '◀'),
+    h('button', { title: 'Change size', onclick: () => { w.size = sizes[(sizes.indexOf(w.size) + 1) % sizes.length]; save(); show('widgets'); } }, SIZES[w.size]),
+    h('button', { title: 'Move later', disabled: index === state.widgets.length - 1, onclick: () => move(index, index + 1) }, '▶'), remove)));
+}
+
+function show(next) {
+  if (next !== view) call('view', { view: next });
+  view = next;
+  stopAll();
+  const close = h('button', { class: 'plain', title: 'Close', onclick: () => call('close') }, '✕');
+  if (view === 'weather') {
+    $('bar').replaceChildren(h('h1', {}, 'Weather'), h('div', { class: 'gap' }), h('button', { onclick: () => show('widgets') }, 'All widgets'), close);
+    showForecast();
+  } else {
+    $('bar').replaceChildren(h('h1', {}, 'Widgets'), h('div', { class: 'gap' }),
+      h('button', { onclick: () => { editing = !editing; show('widgets'); } }, editing ? 'Done' : 'Arrange'),
+      h('button', { class: 'main', onclick: showGallery }, 'Add widget'), close);
+    showGrid();
+  }
+}
+
+// ---------------------------------------------------------------- dialogs
+
+/** Shows a dialog, replacing any open one. The panel stays open meanwhile. */
+function openDialog(title, ...children) {
+  document.querySelector('dialog')?.remove();
+  const dialog = h('dialog', { 'aria-label': title }, h('div', { class: 'row' }, h('h2', { class: 'gap' }, title),
+    h('button', { class: 'plain', title: 'Close', onclick: () => dialog.close() }, '✕')), ...children);
+  dialog.addEventListener('close', () => { dialog.remove(); if (!document.querySelector('dialog')) call('busy', { on: 0 }); });
+  document.body.append(dialog);
+  call('busy', { on: 1 });
+  dialog.showModal();
+  return dialog;
+}
+function add(type, size) {
+  state.widgets.push({ id: newId(), type, size, data: {} });
+  save(); document.querySelector('dialog')?.close(); show('widgets');
+  $('main').scrollTop = $('main').scrollHeight;
+}
+
+function showGallery() {
+  const option = (icon, name, about, ...buttons) => h('div', { class: 'option' }, h('span', { class: 'icon' }, icon),
+    h('div', { class: 'fill' }, h('div', { class: 'cut' }, name), h('div', { class: 'dim cut', title: about }, about)), ...buttons);
+  const remove = c => {
+    const used = state.widgets.filter(w => w.type === 'custom:' + c.id).length;
+    const button = h('button', { class: 'danger', onclick: () => {
+      if (button.textContent === 'Delete') { button.textContent = used ? `Delete, and remove ${used}?` : 'Sure?'; return; }
+      state.custom.splice(state.custom.indexOf(c), 1);
+      state.widgets = state.widgets.filter(w => w.type !== 'custom:' + c.id);
+      save(); show('widgets'); showGallery();
+    } }, 'Delete');
+    return button;
+  };
+  const file = h('input', { type: 'file', accept: '.json', hidden: true, onchange: () => file.files[0]?.text().then(importWidget) });
+  openDialog('Add a widget', h('div', { class: 'col scroll', style: 'gap:12px' },
+    h('b', {}, 'Ready-made'),
+    h('div', { class: 'gallery' }, Object.entries(TYPES).map(([id, t]) => option(t.icon, t.name, t.about, h('button', { class: 'main', onclick: () => add(id, t.size) }, 'Add')))),
+    h('b', {}, 'Your own'),
+    h('div', { class: 'row' }, h('button', { onclick: () => editForm() }, 'Make one with a form'), h('button', { onclick: () => editCode() }, 'Write one in code'),
+      h('button', { onclick: () => file.click() }, 'Import a file…'), file),
+    state.custom.map(c => option(c.kind === 'code' ? '🧩' : '🔧', c.name, c.kind === 'code' ? 'Code' : KINDS[c.kind].name,
+      remove(c), h('button', { onclick: () => exportWidget(c) }, 'Export'),
+      h('button', { onclick: () => c.kind === 'code' ? editCode(c) : editForm(c) }, 'Edit'), h('button', { class: 'main', onclick: () => add('custom:' + c.id, c.size) }, 'Add')))));
+}
+
+function exportWidget({ name, size, kind, config, html }) {
+  const blob = new Blob([JSON.stringify({ taskbarWidget: 1, name, size, kind, config, html }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  h('a', { href: url, download: name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() + '.widget.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10e3);
+  toast('Saved to your Downloads folder.');
+}
+function importWidget(text) {
+  let w;
+  try { w = JSON.parse(text); } catch { return toast('That isn’t a widget file.'); }
+  const isCode = w?.kind === 'code' && typeof w.html === 'string';
+  const isForm = Object.hasOwn(KINDS, String(w?.kind)) && !!w.config && typeof w.config === 'object';
+  if (w?.taskbarWidget !== 1 || !(isCode || isForm)) return toast('That isn’t a widget file.');
+  const config = isForm ? Object.fromEntries(KINDS[w.kind].fields.map(([key]) => [key, String(w.config?.[key] ?? '')])) : undefined;
+  const made = { id: newId(), name: String(w.name || 'Imported').slice(0, 60), size: SIZES[w.size] ? w.size : 'small', kind: w.kind, config, html: isCode ? w.html : undefined };
+  // Shown for a look before anything is added.
+  isCode ? editCode(made, true) : editForm(made, true);
+}
+
+function store(old, isNew, values) {
+  const target = isNew || !old ? { id: old?.id ?? newId() } : old;
+  Object.assign(target, values);
+  if (isNew || !old) { state.custom.push(target); add('custom:' + target.id, target.size); }
+  else { save(); document.querySelector('dialog')?.close(); show('widgets'); }
+}
+const nameField = old => h('input', { value: old?.name ?? '', placeholder: 'My widget', maxLength: 60 });
+const sizeField = old => { const s = h('select', {}, Object.entries(SIZES).map(([v, t]) => h('option', { value: v }, t))); s.value = old?.size ?? 'small'; return s; };
+const field = (label, input, style = '') => h('label', { class: 'field', style }, label, input);
+const PREVIEW = { small: 'width:170px;height:168px', wide: 'width:350px;height:168px', large: 'width:350px;height:348px' };
+
+function editForm(old, isNew) {
+  const name = nameField(old), size = sizeField(old), error = h('span', { class: 'bad gap' });
+  const kind = h('select', {}, Object.entries(KINDS).map(([id, k]) => h('option', { value: id }, `${k.name}: ${k.about.toLowerCase()}`)));
+  kind.value = old?.kind ?? 'links';
+  const fields = h('div', { class: 'col', style: 'gap:10px' });
+  let inputs;
+  const draw = () => {
+    inputs = Object.fromEntries(KINDS[kind.value].fields.map(([key, , type, example]) => [key, type === 'lines'
+      ? h('textarea', { rows: 5, placeholder: example || '', value: old?.config?.[key] ?? '' })
+      : h('input', { type, placeholder: example || '', value: old?.config?.[key] ?? '' })]));
+    fields.replaceChildren(...KINDS[kind.value].fields.map(([key, label]) => field(label, inputs[key])));
+    error.textContent = '';
+  };
+  kind.addEventListener('change', draw);
+  draw();
+  openDialog(old && !isNew ? 'Edit widget' : 'New widget', field('Type', kind), h('div', { class: 'row' }, field('Name', name, 'flex:1'), field('Size', size)), fields,
+    h('div', { class: 'row' }, error, h('button', { class: 'main', onclick: () => {
+      const config = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+      const ok = KINDS[kind.value].check?.(config) ?? true;
+      if (ok !== true) { error.textContent = ok; return; }
+      store(old, isNew, { name: name.value.trim() || KINDS[kind.value].name, size: size.value, kind: kind.value, config });
+    } }, old && !isNew ? 'Save' : 'Add widget')));
+}
+
+function editCode(old, isNew) {
+  const name = nameField(old), size = sizeField(old), preview = h('div', { class: 'preview' });
+  const code = h('textarea', { class: 'code fill', spellcheck: false, 'aria-label': 'Code', value: old?.html ?? SAMPLE });
+  const data = {}; // kept between previews, but never saved
+  const draw = () => { preview.style.cssText = PREVIEW[size.value]; preview.replaceChildren(codeFrame(code.value, { data, preview: true })); };
+  let timer;
+  code.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, 400); });
+  code.addEventListener('keydown', e => { if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '  '); } });
+  size.addEventListener('change', draw);
+  const dialog = openDialog(old && !isNew ? 'Edit widget' : 'New widget in code',
+    isNew && h('span', { class: 'dim' }, 'Check what this imported widget does before you add it. It can use the internet, but can’t reach your files or other widgets.') || '',
+    h('div', { class: 'row' }, field('Name', name, 'flex:1'), field('Size', size)),
+    h('div', { class: 'row', style: 'align-items:flex-start;gap:12px' }, code, preview),
+    h('div', { class: 'row' }, h('span', { class: 'dim gap' }, 'HTML, CSS and JavaScript. Use widget.save(value) and widget.load() to remember something.'),
+      h('button', { class: 'main', onclick: () => store(old, isNew, { name: name.value.trim() || 'My widget', size: size.value, kind: 'code', html: code.value }) }, old && !isNew ? 'Save' : 'Add widget')));
+  dialog.style.width = '730px';
+  draw();
+}
+
+// ---------------------------------------------------------------- start
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !document.querySelector('dialog')) call('close');
+});
+call('load').then(loaded => {
+  locale = loaded.locale || locale;
+  view = loaded.view;
+  const s = loaded.state;
+  state = s && Array.isArray(s.widgets) && Array.isArray(s.custom) ? s : DEFAULTS();
+  show(view);
+  call('ready');
+});
+</script>
+</body>
+</html>

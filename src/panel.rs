@@ -1,0 +1,480 @@
+//! The widgets panel: a window showing `panel.html` in WebView2.
+//!
+//! It runs in its own process, so all of its memory is freed when it closes.
+//! The page asks for things by posting `{id, call, ...}` messages, and gets
+//! `{id, ok, value}` back. Only the page itself can do that: widgets written by
+//! users run in sandboxed frames.
+
+use crate::monitor::Monitor;
+use crate::widgets::{self, Widgets};
+use crate::{AnyResult, http, timer, weather};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler,
+};
+use windows::Data::Json::{JsonObject, JsonValue};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+const PAGE: &str = include_str!("panel.html");
+const CLASS: PCWSTR = w!("TaskbarAppPanel");
+const VIEWS: [&str; 2] = ["widgets", "weather"];
+
+/// In DIPs.
+const WIDTH: f32 = 764.0;
+const HEIGHT: f32 = 740.0;
+const SIDE_GAP: f32 = 10.0;
+/// Leaves room for the widgets dock.
+const BOTTOM_GAP: f32 = 80.0;
+
+/// Background, as 0x00BBGGRR. Matches the page, so there's no flash.
+const BACKGROUND: COLORREF = COLORREF(0x001C1C1C);
+
+/// From the dock: show the view with this index, or close if it's showing.
+const WM_SHOW_VIEW: u32 = WM_APP + 1;
+/// From a background thread: `lparam` is a `Box<Reply>`.
+const WM_REPLY: u32 = WM_APP + 2;
+const CLOSE_TIMER: usize = 1;
+/// Time for the page's last save to reach us.
+const CLOSE_DELAY_MS: u32 = 300;
+
+struct Reply {
+    id: f64,
+    result: Result<String, String>,
+}
+
+thread_local! {
+    static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+    static STATS: RefCell<Option<Widgets>> = const { RefCell::new(None) };
+    /// The page is loaded, and we're not closing.
+    static READY: Cell<bool> = const { Cell::new(false) };
+    /// Something is being edited, so clicking elsewhere shouldn't close us.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static VIEW: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Called by the dock. Opens the panel, switches it to `view`, or closes it.
+pub fn toggle(view: &str) {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(CLASS, None) {
+            let _ = PostMessageW(Some(hwnd), WM_SHOW_VIEW, WPARAM(view_index(view)), LPARAM(0));
+        } else if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe).args(["--panel", view]).spawn();
+            // We got the click, so we're the one who can let it take focus.
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+}
+
+fn view_index(view: &str) -> usize {
+    VIEWS.iter().position(|name| *name == view).unwrap_or(0)
+}
+
+pub fn run(view: &str) -> AnyResult<()> {
+    unsafe {
+        let _mutex = CreateMutexW(None, true, w!("Local\\TaskbarAppPanel"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(()); // a double click; the first one is still starting
+        }
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        VIEW.set(view_index(view));
+        let hwnd = create_window()?;
+        // Shown before there's anything in it, because the web engine slows down
+        // pages that aren't visible. Its background is already the right colour.
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        create_webview(hwnd)?;
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        Ok(())
+    }
+}
+
+unsafe fn create_window() -> AnyResult<HWND> {
+    unsafe {
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor)?;
+        let monitor = Monitor::get(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST))
+            .ok_or("Could not find the monitor.")?;
+        let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
+        let screen = monitor.bounds;
+        let room = screen.bottom - screen.top - pixels(BOTTOM_GAP + SIDE_GAP);
+        let width = pixels(WIDTH).min(screen.right - screen.left - 2 * pixels(SIDE_GAP));
+        let height = pixels(HEIGHT).min(room);
+
+        let instance = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: CreateSolidBrush(BACKGROUND),
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("Widgets"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            screen.left + pixels(SIDE_GAP),
+            screen.bottom - pixels(BOTTOM_GAP) - height,
+            width,
+            height,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let corners = DWMWCP_ROUND;
+        let size = size_of_val(&corners) as u32;
+        let value = (&raw const corners).cast();
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, value, size);
+        let dark = BOOL(1);
+        let value = (&raw const dark).cast();
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4);
+        Ok(hwnd)
+    }
+}
+
+fn create_webview(hwnd: HWND) -> AnyResult<()> {
+    let data = data_folder("LOCALAPPDATA")?.join("WebView2");
+    let data = HSTRING::from(data.as_os_str());
+
+    let (send, receive) = mpsc::channel();
+    CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &data, None, &handler)
+                .map_err(webview2_com::Error::WindowsError)
+        }),
+        Box::new(move |result, environment| {
+            result?;
+            let _ = send.send(environment);
+            Ok(())
+        }),
+    )
+    .map_err(|error| format!("Could not start WebView2: {error:?}"))?;
+    let environment: ICoreWebView2Environment =
+        receive.recv()?.ok_or("WebView2 did not start.")?;
+
+    let (send, receive) = mpsc::channel();
+    CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            environment
+                .CreateCoreWebView2Controller(hwnd, &handler)
+                .map_err(webview2_com::Error::WindowsError)
+        }),
+        Box::new(move |result, controller| {
+            result?;
+            let _ = send.send(controller);
+            Ok(())
+        }),
+    )
+    .map_err(|error| format!("Could not open WebView2: {error:?}"))?;
+    let controller: ICoreWebView2Controller = receive.recv()?.ok_or("WebView2 did not open.")?;
+
+    unsafe {
+        if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
+            let color = COREWEBVIEW2_COLOR { A: 255, R: 28, G: 28, B: 28 };
+            controller.SetDefaultBackgroundColor(color)?;
+        }
+        let mut area = RECT::default();
+        GetClientRect(hwnd, &mut area)?;
+        controller.SetBounds(area)?;
+
+        let webview = controller.CoreWebView2()?;
+        let settings = webview.Settings()?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings3>() {
+            settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        }
+
+        let mut token = 0;
+        // Only the top page's messages arrive here, not those from frames in it.
+        let on_message = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut json = PWSTR::null();
+                args.WebMessageAsJson(&mut json)?;
+                let text = json.to_hstring();
+                CoTaskMemFree(Some(json.0.cast()));
+                if let Ok(message) = JsonObject::Parse(&text) {
+                    handle(hwnd, &message);
+                }
+            }
+            Ok(())
+        }));
+        webview.add_WebMessageReceived(&on_message, &mut token)?;
+
+        // Once our page is up, nothing may replace it (say, a dropped file).
+        let on_navigate = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args.filter(|_| READY.get()) {
+                args.SetCancel(true)?;
+            }
+            Ok(())
+        }));
+        webview.add_NavigationStarting(&on_navigate, &mut token)?;
+
+        let on_new_window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                args.SetHandled(true)?;
+            }
+            Ok(())
+        }));
+        webview.add_NewWindowRequested(&on_new_window, &mut token)?;
+
+        // Camera, microphone, location and so on.
+        let on_permission = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+            }
+            Ok(())
+        }));
+        webview.add_PermissionRequested(&on_permission, &mut token)?;
+
+        webview.NavigateToString(&HSTRING::from(PAGE))?;
+    }
+    CONTROLLER.set(Some(controller));
+    Ok(())
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_ACTIVATE => {
+            let losing_focus = wp.0 & 0xFFFF == WA_INACTIVE as usize;
+            if losing_focus && READY.get() && !BUSY.get() {
+                close(hwnd);
+            }
+        }
+        WM_SETFOCUS => focus_page(),
+        WM_SHOW_VIEW => {
+            if VIEW.get() == wp.0 && !BUSY.get() {
+                close(hwnd);
+            } else if let Some(view) = VIEWS.get(wp.0) {
+                VIEW.set(wp.0);
+                post(&format!("{{\"event\":\"view\",\"view\":\"{view}\"}}"));
+                let _ = unsafe { SetForegroundWindow(hwnd) };
+            }
+        }
+        WM_REPLY => {
+            let reply = unsafe { Box::from_raw(lp.0 as *mut Reply) };
+            respond(reply.id, reply.result);
+        }
+        WM_TIMER if wp.0 == CLOSE_TIMER => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        WM_CLOSE => close(hwnd),
+        WM_DESTROY => {
+            if let Some(controller) = CONTROLLER.take() {
+                let _ = unsafe { controller.Close() };
+            }
+            unsafe { PostQuitMessage(0) }
+        }
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+/// Hides at once, and ends after the page's last save has arrived.
+fn close(hwnd: HWND) {
+    READY.set(false);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        SetTimer(Some(hwnd), CLOSE_TIMER, CLOSE_DELAY_MS, None);
+    }
+}
+
+fn focus_page() {
+    CONTROLLER.with_borrow(|controller| {
+        if let Some(controller) = controller {
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
+    });
+}
+
+/// Handles one message from the page.
+fn handle(hwnd: HWND, message: &JsonObject) {
+    let text = |name: &str| {
+        message.GetNamedString(&HSTRING::from(name)).map(|s| s.to_string()).unwrap_or_default()
+    };
+    let number = |name: &str| message.GetNamedNumber(&HSTRING::from(name)).unwrap_or(0.0);
+    let id = number("id");
+    let done = || Ok("null".to_string());
+
+    let result = match text("call").as_str() {
+        "load" => Ok(format!(
+            "{{\"state\":{},\"locale\":{},\"view\":{}}}",
+            load_state().unwrap_or("null".into()),
+            quote(&weather::locale()),
+            quote(VIEWS[VIEW.get()]),
+        )),
+        "ready" => {
+            READY.set(true);
+            focus_page();
+            done()
+        }
+        "save" => save_state(&text("state")).map(|_| "null".into()).map_err(|e| e.to_string()),
+        "view" => {
+            VIEW.set(view_index(&text("view")));
+            done()
+        }
+        "busy" => {
+            BUSY.set(number("on") != 0.0);
+            done()
+        }
+        "stats" => Ok(stats()),
+        "open" => open(&text("target")),
+        "startTimer" => {
+            if timer::start(&text("timer"), number("endsAt") as u64) {
+                done()
+            } else {
+                Err("Could not start the timer.".into())
+            }
+        }
+        "cancelTimer" => {
+            timer::cancel(&text("timer"));
+            done()
+        }
+        "close" => {
+            close(hwnd);
+            done()
+        }
+        "forecast" => return in_background(hwnd, id, weather::forecast),
+        "fetch" => {
+            let url = text("url");
+            return in_background(hwnd, id, move || http::get_url(&url).map_err(|e| e.message()));
+        }
+        _ => Err("Unknown request.".into()),
+    };
+    respond(id, result);
+}
+
+/// Runs `work` on another thread. The text it returns is sent as a JSON string.
+fn in_background(hwnd: HWND, id: f64, work: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    let hwnd = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let result = work().map(|text| quote(&text));
+        let reply = Box::into_raw(Box::new(Reply { id, result }));
+        let hwnd = Some(HWND(hwnd as _));
+        unsafe {
+            if PostMessageW(hwnd, WM_REPLY, WPARAM(0), LPARAM(reply as isize)).is_err() {
+                drop(Box::from_raw(reply)); // the panel has closed
+            }
+        }
+    });
+}
+
+fn respond(id: f64, result: Result<String, String>) {
+    let (ok, value) = match result {
+        Ok(json) => (true, json),
+        Err(error) => (false, quote(&error)),
+    };
+    post(&format!("{{\"id\":{id},\"ok\":{ok},\"value\":{value}}}"));
+}
+
+fn post(json: &str) {
+    CONTROLLER.with_borrow(|controller| {
+        if let Some(webview) = controller.as_ref().and_then(|c| unsafe { c.CoreWebView2() }.ok()) {
+            let _ = unsafe { webview.PostWebMessageAsJson(&HSTRING::from(json)) };
+        }
+    });
+}
+
+/// As a JSON string, with quotes and escapes.
+fn quote(text: &str) -> String {
+    JsonValue::CreateStringValue(&HSTRING::from(text))
+        .and_then(|value| value.Stringify())
+        .map(|json| json.to_string())
+        .unwrap_or("\"\"".into())
+}
+
+fn stats() -> String {
+    STATS.with_borrow_mut(|stats| {
+        let stats = stats.get_or_insert_with(Widgets::new);
+        stats.refresh();
+        let disks: Vec<String> = widgets::disks()
+            .into_iter()
+            .map(|(name, used, total)| {
+                format!("{{\"name\":{},\"used\":{used},\"total\":{total}}}", quote(&name))
+            })
+            .collect();
+        format!(
+            "{{\"cpu\":{},\"memory\":{},\"memoryText\":{},\"disks\":[{}]}}",
+            stats.cpu,
+            stats.memory,
+            quote(&stats.memory_text),
+            disks.join(",")
+        )
+    })
+}
+
+/// Opens one of a fixed set of Windows apps, or a web page. Never anything else,
+/// because the address can come from a widget someone shared.
+fn open(target: &str) -> Result<String, String> {
+    let target = match target {
+        "sticky-notes" => "shell:AppsFolder\\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App",
+        "to-do" => "shell:AppsFolder\\Microsoft.Todos_8wekyb3d8bbwe!App",
+        "clock" => "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+        "calendar" => {
+            "shell:AppsFolder\\Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows"
+        }
+        "weather" => "shell:AppsFolder\\Microsoft.BingWeather_8wekyb3d8bbwe!App",
+        "task-manager" => "taskmgr.exe",
+        "location-settings" => "ms-settings:privacy-location",
+        url if url.starts_with("https://") || url.starts_with("http://") => url,
+        _ => return Err("Only web addresses can be opened.".into()),
+    };
+    let none = PCWSTR::null();
+    let target = HSTRING::from(target);
+    let result = unsafe { ShellExecuteW(None, w!("open"), &target, none, none, SW_SHOWNORMAL) };
+    // Values up to 32 are errors.
+    if result.0 as usize > 32 { Ok("null".into()) } else { Err("That app isn't installed.".into()) }
+}
+
+fn data_folder(variable: &str) -> std::io::Result<PathBuf> {
+    let base = std::env::var_os(variable).ok_or(std::io::ErrorKind::NotFound)?;
+    let folder = PathBuf::from(base).join("TaskbarApp");
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// The panel's layout, notes and custom widgets, as JSON.
+fn load_state() -> Option<String> {
+    let path = data_folder("APPDATA").ok()?.join("widgets.json");
+    let text = std::fs::read_to_string(&path).ok()?;
+    if JsonObject::Parse(&HSTRING::from(&text)).is_err() {
+        // Keep it, in case someone can rescue what's inside.
+        let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+        return None;
+    }
+    Some(text)
+}
+
+fn save_state(text: &str) -> std::io::Result<()> {
+    if JsonObject::Parse(&HSTRING::from(text)).is_err() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let path = data_folder("APPDATA")?.join("widgets.json");
+    // Written in full before it replaces the old one, so a crash can't lose both.
+    let new = path.with_extension("new.json");
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)
+}
