@@ -1,0 +1,4 @@
+# The catalog has checksums of these files, so they have to be the same everywhere.
+/extensions/** text eol=lf
+/extensions/**/*.ico binary
+/extensions/**/*.exe binary

@@ -1,0 +1,76 @@
+{
+  "extensions": [
+    {
+      "id": "stop-process",
+      "name": "Stop a process",
+      "description": "Find a program that hangs, and end it",
+      "version": "1.0",
+      "author": "windows-task-bar",
+      "runsPrograms": true,
+      "commands": [
+        { "title": "Stop a process", "keyword": "kill" }
+      ],
+      "files": [
+        { "name": "extension.json", "sha256": "24a17406f3cf75056898a9c05db2eac31589f3aea5d4bd1091eadcb42956fe4f" },
+        { "name": "find.ps1", "sha256": "011d8c7f29e86acbb93005ee71ff60b52abd53ea7227f3bf05a79db56a76a4c7" },
+        { "name": "stop.ps1", "sha256": "62e829850471632fb9cc219291918a02097bc2ada4f36749da6a34387540c67c" }
+      ]
+    },
+    {
+      "id": "text-tools",
+      "name": "Text tools",
+      "description": "Convert text, and make ids and passwords. Enter copies the result",
+      "version": "1.0",
+      "author": "windows-task-bar",
+      "runsPrograms": true,
+      "commands": [
+        { "title": "Convert text", "keyword": "text" },
+        { "title": "New id or password", "keyword": "new" }
+      ],
+      "files": [
+        { "name": "extension.json", "sha256": "96179ded28ad2b5c4bc3e60fa5c506805e3e6a45e8002eac1957d0db9c831752" },
+        { "name": "new.ps1", "sha256": "80e7e23bb7e6bf25172208c9f93dd8b761c0610b4abe0f2c00fe701b59448f61" },
+        { "name": "text.ps1", "sha256": "f95db9575a74537d52b771b2138f8c92f95c5d54747a86026cd4ebdf3d4fac5d" }
+      ]
+    },
+    {
+      "id": "web-search",
+      "name": "Web searches",
+      "description": "Search popular sites with a keyword",
+      "version": "1.0",
+      "author": "windows-task-bar",
+      "runsPrograms": false,
+      "commands": [
+        { "title": "Search GitHub for {query}", "keyword": "gh" },
+        { "title": "Search YouTube for {query}", "keyword": "yt" },
+        { "title": "Search Wikipedia for {query}", "keyword": "wiki" },
+        { "title": "Find {query} on the map", "keyword": "map" }
+      ],
+      "files": [
+        { "name": "extension.json", "sha256": "c71d95187a0a327a2a2149e7acb1c3fc685aebc32971cf87d684e547ef69f319" }
+      ]
+    },
+    {
+      "id": "windows-tools",
+      "name": "Windows tools",
+      "description": "The tools and folders that Windows hides away",
+      "version": "1.0",
+      "author": "windows-task-bar",
+      "runsPrograms": true,
+      "commands": [
+        { "title": "Device Manager", "keyword": "" },
+        { "title": "Disk Management", "keyword": "" },
+        { "title": "Services", "keyword": "" },
+        { "title": "Event Viewer", "keyword": "" },
+        { "title": "Network connections", "keyword": "" },
+        { "title": "Environment variables", "keyword": "" },
+        { "title": "Startup folder", "keyword": "" },
+        { "title": "Temporary files folder", "keyword": "" },
+        { "title": "AppData folder", "keyword": "" }
+      ],
+      "files": [
+        { "name": "extension.json", "sha256": "2b82c76bf87a89185f0b35b1b8567c5460bed865d7e332da254f2f71f3e2ae70" }
+      ]
+    }
+  ]
+}

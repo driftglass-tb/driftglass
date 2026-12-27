@@ -141,6 +141,21 @@ While an app that runs as administrator has focus, Windows doesn't let us see th
 the Windows key opens the start menu in Windows. Pins are kept in
 `%APPDATA%\TaskbarApp\start.txt`.
 
+### Extensions
+
+Extensions add your own commands: open things, run scripts, search a site with a keyword, or
+list live results from a program in any language. Each is a folder with a small JSON file.
+
+**To add one**, choose **Extensions** in the dock settings, then **Browse catalog**. It has
+the [approved extensions](extensions) in this project, and installs, updates and removes
+them with a click.
+
+**To make one**, type a name there and press **Create**. [Writing extensions](docs/extensions.md)
+explains the rest, and how to get it into the catalog.
+
+Extensions can run programs with the same access as you have. Those that didn't come from
+the catalog are off until you turn them on, so only do that for those you trust.
+
 ## Quick settings
 
 <img src="docs/quick-settings.png" width="315" alt="Quick settings with tiles and sliders">
@@ -205,7 +220,8 @@ There are no accounts, and nothing is collected. The app itself only goes online
 - **The weather**, from [Open-Meteo](https://open-meteo.com). Every 30 minutes the app asks
   Windows for this PC's location, rounds it to about 10 km and sends it there. To stop that,
   turn off location access for desktop apps in Windows' privacy settings.
-- **Your own widgets**, if they fetch something.
+- **The extensions catalog**, from GitHub, when you open it or install something from it.
+- **Your own widgets and extensions**, if they fetch something.
 
 Searching the web from the Start menu opens your browser, and only when you choose it.
 
@@ -236,7 +252,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 |---|---|
 | `src/bar.rs`, `dock.rs`, `layout.rs`, `render.rs` | The docks: input, animation, layout and drawing |
 | `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
-| `src/start/` | The Start menu: search, calculator, and the hook for the Windows key |
+| `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
 | `src/panel.rs`, `src/pages/` | The WebView2 window and its pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |

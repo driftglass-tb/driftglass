@@ -1,5 +1,6 @@
 //! Doing what was chosen in the start menu.
 
+use super::extensions::Launch;
 use super::search::{Power, Runner};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -59,7 +60,7 @@ fn split(command: &str) -> (String, String) {
 }
 
 /// Fills in variables such as %appdata%.
-fn expand(text: &str) -> String {
+pub fn expand(text: &str) -> String {
     let mut expanded = [0u16; 4096];
     let length =
         unsafe { ExpandEnvironmentStringsW(&HSTRING::from(text), Some(&mut expanded)) } as usize;
@@ -81,6 +82,16 @@ fn open_with(target: String, arguments: String, as_admin: bool) {
         let home = HSTRING::from(std::env::var("USERPROFILE").unwrap_or_default());
         ShellExecuteW(None, verb, &target, &arguments, &home, SW_SHOWNORMAL);
         CoUninitialize();
+    });
+}
+
+/// Starts the program of an extension. Says so if that fails, because the menu has closed.
+pub fn launch(launch: Launch) {
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    std::thread::spawn(move || {
+        if let Err(error) = launch.start() {
+            crate::show_error(&error);
+        }
     });
 }
 
@@ -110,7 +121,7 @@ pub fn search_web(query: &str) {
     }
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let escape = |byte: u8| match byte {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (byte as char).to_string(),
         _ => format!("%{byte:02X}"),

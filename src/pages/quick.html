@@ -65,6 +65,18 @@
   #calendar .month { gap: 3px 1px; } #calendar .month span { padding: 5px 0; } #calendar h2 { font-size: 13px; }
   .line { height: 1px; background: var(--line); }
   .keys { min-width: 104px; font-weight: 600; } .keys.wait { outline: 2px solid var(--accent); font-weight: 400; }
+  .settings-tools { display:flex; flex-direction:column; gap:8px; }
+  .settings-nav { display:flex; gap:5px; overflow:auto; padding:1px 1px 4px; }
+  .settings-nav button { flex:none; font-size:11px; padding:5px 9px; }
+  .settings-nav button.selected { background:var(--accent); color:var(--on-accent); }
+  .settings-search { width:100%; }
+  .settings-group { display:flex; flex-direction:column; gap:9px; }
+  .settings-group[hidden], .col[hidden] { display:none; }
+  .settings-group > h2 { font-size:14px; padding:2px 1px; }
+  .settings-actions { display:flex; flex-wrap:wrap; gap:6px; }
+  .profile-list { display:flex; flex-direction:column; gap:5px; }
+  .profile-row { display:flex; align-items:center; gap:6px; }
+  .profile-row span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 </style>
 </head>
 <body>
@@ -411,6 +423,70 @@ function shortcutRow(current) {
   return h('div', { class: 'row' }, h('div', { class: 'fill' }, 'Switch to the Windows taskbar', h('div', { class: 'note' }, 'Click, then press the new shortcut')), button);
 }
 
+/** A line to type a name in, with a button. `run` gets the name, and the line is cleared if that works. */
+function nameRow(placeholder, action, run) {
+  const input = h('input', { class: 'fill', placeholder, 'aria-label': placeholder, maxLength: 40, onkeydown: e => { if (e.key === 'Enter') go(); } });
+  const go = () => { const name = input.value.trim(); if (name) Promise.resolve(run(name)).then(() => { input.value = ''; }, e => toast(e.message)); else input.focus(); };
+  return h('div', { class: 'row' }, input, h('button', { onclick: go }, action));
+}
+
+/** The start menu's extensions, each with a switch. */
+function extensionsCard(changed) {
+  const list = h('div', { class: 'col', style: 'gap:12px' });
+  const folder = id => call('openExtension', { extension: id }).catch(e => toast(e.message));
+  const turn = (extension, on) => call('setExtension', { extension, on: +on }).catch(e => { toast(e.message); return draw(); });
+  const about = x => [x.description, x.commands.map(c => c.keyword ? `${c.keyword} – ${c.title.replace('{query}', '…')}` : c.title).join(' · '),
+    x.runsPrograms && 'Runs programs on this PC'].filter(Boolean);
+  const draw = () => call('extensions').then(found => {
+    list.replaceChildren(...found.map(x => h('div', { class: 'col', style: 'gap:4px' },
+      h('label', { class: 'switch' }, h('div', { class: 'cut', title: [x.name, x.version, x.author && `by ${x.author}`].filter(Boolean).join(' ') }, x.name),
+        h('button', { class: 'plain dim', title: `Open the folder of ${x.name}`, onclick: e => { e.preventDefault(); folder(x.id); } }, 'Edit'),
+        h('button', { class: 'plain dim', title: `Move ${x.name} to the Recycle Bin`, onclick: e => { e.preventDefault(); remove(x); } }, 'Remove'),
+        h('input', { type: 'checkbox', role: 'switch', 'aria-label': x.name, checked: x.enabled, onchange: e => turn(x.id, e.target.checked) })),
+      about(x).map(line => h('div', { class: 'note' }, line)), x.errors.map(error => h('div', { class: 'note', style: 'color:var(--bad)' }, error)))));
+    if (!found.length) list.replaceChildren(h('div', { class: 'note' }, 'None yet. Find one in the catalog, or make your own.'));
+    changed();
+  }).catch(e => toast(e.message));
+  const remove = async x => {
+    await call('busy', { on: 1 }); // Windows may have a question
+    try { await call('removeExtension', { extension: x.id }); toast(`${x.name} is in the Recycle Bin.`); }
+    catch (e) { toast(e.message); }
+    finally { call('busy', { on: 0 }); }
+    draw(); if (browsing) browse();
+  };
+
+  // The approved ones. Only asked for when someone wants to see them.
+  let browsing = false;
+  const shelf = h('div', { class: 'col', style: 'gap:12px', hidden: true });
+  const install = async (x, button) => {
+    button.disabled = true; button.textContent = x.state === 'update' ? 'Updating…' : 'Installing…';
+    try { await call('installExtension', { extension: x.id }); toast(x.state === 'update' ? `${x.name} is up to date.` : `${x.name} is installed and turned on.`); }
+    catch (e) { toast(e.message); }
+    draw(); browse();
+  };
+  const offer = x => {
+    if (x.state === 'installed' || x.state === 'yours') return h('span', { class: 'note', title: x.state === 'yours' ? 'You have your own extension in a folder with this name' : '' }, x.state === 'yours' ? 'Name in use' : 'Installed');
+    const button = h('button', { class: 'main', 'aria-label': `${x.state === 'update' ? 'Update' : 'Install'} ${x.name}`, title: x.state === 'update' ? 'Replaces changes you made to its files' : '', onclick: () => install(x, button) }, x.state === 'update' ? 'Update' : 'Install');
+    return button;
+  };
+  const browse = () => call('catalog').then(JSON.parse).then(found => {
+    shelf.replaceChildren(h('h3', {}, 'Approved extensions'), ...found.map(x => h('div', { class: 'col', style: 'gap:4px' },
+      h('div', { class: 'row' }, h('div', { class: 'fill cut', title: `${x.name} ${x.version}` }, x.name, h('span', { class: 'note' }, `  by ${x.author}`)), offer(x)),
+      about(x).map(line => h('div', { class: 'note' }, line)))));
+    changed();
+  }).catch(e => shelf.replaceChildren(h('div', { class: 'row' }, h('div', { class: 'note fill' }, e.message), h('button', { onclick: browse }, 'Try again'))));
+  const catalog = h('button', { class: 'main', onclick: () => {
+    browsing = !browsing; shelf.hidden = !browsing; catalog.textContent = browsing ? 'Close catalog' : 'Browse catalog';
+    if (browsing) { shelf.replaceChildren(h('div', { class: 'note' }, 'Loading…')); browse(); }
+  } }, 'Browse catalog');
+  draw();
+  return [list, h('div', { class: 'line' }), h('div', { class: 'row' }, h('div', { class: 'note fill' }, 'Approved extensions, from this project on GitHub'), catalog), shelf, h('div', { class: 'line' }),
+    nameRow('Name of a new extension', 'Create', name => call('newExtension', { name }).then(draw)),
+    h('div', { class: 'settings-actions' }, h('button', { onclick: () => folder('') }, 'Open folder'), h('button', { onclick: draw }, 'Reload')),
+    h('div', { class: 'note' }, 'Extensions add commands to the start menu. Only turn on those you trust.')];
+}
+
+let settingsTab = 'All';
 function dockCards(options) {
   // The slider goes from "only a quick flick" to "opens easily"; the option is a speed.
   const SLOW = 1000, FAST = 5000;
@@ -421,19 +497,96 @@ function dockCards(options) {
     return setOption('glassTint', v);
   } });
   tint.set(options.glassTint);
-  return [
-    h('div', { class: 'card' }, h('h3', {}, 'Docks'),
+  const categories = [
+    { name: 'Dock', terms: 'dock bar fullscreen shortcut opening', content: [
       switchRow('Full-width bar', 'Always visible, and maximized apps make room', options.fullWidth, on => setOption('fullWidth', on)),
       switchRow('Time over fullscreen apps', 'Turn off for games', options.fullscreenTime, on => setOption('fullscreenTime', on)),
-      switchRow('Our own start menu', 'Opens with the Windows key. Ctrl+Esc always opens the one in Windows', options.startMenu, on => setOption('startMenu', on)),
-      switchRow('Start at login', '', options.login, on => setOption('login', on)),
-      switchRow('Alarm sound for timers', '', options.timerSound, on => setOption('timerSound', on)),
-      h('div', { class: 'line' }), shortcutRow(options.hotkey)),
-    h('div', { class: 'card' },
       h('div', { class: 'col', style: 'gap:5px' }, h('div', {}, 'Opening the dock over a maximized app'), ease.input,
         h('div', { class: 'row note' }, h('span', { class: 'gap' }, 'Only for a quick flick'), 'Opens easily')),
-      options.glass && h('div', { class: 'col', style: 'gap:5px' }, h('div', { class: 'row' }, h('span', { class: 'gap' }, 'Glass darkness'), tint.number), tint.input) || ''),
+      h('div', { class: 'line' }), shortcutRow(options.hotkey),
+    ] },
+    { name: 'Start & startup', terms: 'start menu windows key login startup launch', content: [
+      switchRow('Our own start menu', 'Opens with the Windows key. Ctrl+Esc always opens the one in Windows', options.startMenu, on => setOption('startMenu', on)),
+      switchRow('Start at login', '', options.login, on => setOption('login', on)),
+    ] },
+    { name: 'Extensions', terms: 'extensions plugins start menu commands keyword', content: extensionsCard(() => updateVisibility()) },
+    { name: 'Notifications', terms: 'notifications calendar', content: [
+      switchRow('Show calendar expanded', 'Keep the calendar open below notifications', !options.calendarFolded, on => setOption('calendarFolded', !on)),
+    ] },
+    { name: 'Timer', terms: 'timer alarm sound pomodoro', content: [
+      switchRow('Alarm sound for timers', '', options.timerSound, on => setOption('timerSound', on)),
+    ] },
+    { name: 'Appearance', terms: 'appearance glass transparency darkness', content: [
+      options.glass && h('div', { class: 'col', style: 'gap:5px' }, h('div', { class: 'row' }, h('span', { class: 'gap' }, 'Glass darkness'), tint.number), tint.input) || '',
+    ] },
   ];
+  const known = ['fullWidth', 'login', 'fullscreenTime', 'timerSound', 'startMenu', 'aimSpeed', 'glassTint', 'calendarFolded'];
+  const saveProfiles = profiles => call('saveProfiles', { profiles: JSON.stringify(profiles) }).then(renderProfiles);
+  const capture = async () => {
+    const current = await call('options');
+    return { ...Object.fromEntries(known.map(key => [key, current[key]]).filter(([, value]) => value !== undefined)),
+      hotkey: { modifiers: current.hotkeyModifiers, key: current.hotkeyKey } };
+  };
+  const apply = async data => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Settings file must contain an object.');
+    for (const key of known) if (Object.hasOwn(data, key) && typeof data[key] !== 'number' && typeof data[key] !== 'boolean') throw Error(`Invalid value for ${key}.`);
+    if (Object.hasOwn(data, 'hotkey') && (!data.hotkey || !Number.isInteger(data.hotkey.modifiers) || !Number.isInteger(data.hotkey.key))) throw Error('Invalid hotkey in settings file.');
+    for (const key of known) if (Object.hasOwn(data, key)) {
+      const value = data[key];
+      await setOption(key, value);
+    }
+    if (Object.hasOwn(data, 'hotkey')) {
+      await call('setHotkey', data.hotkey);
+    }
+    await show('dock-settings'); // with the new values
+  };
+  const exportFile = (data, filename) => {
+    const blob = new Blob([JSON.stringify({ format: 'taskbar-app-settings', version: 1, settings: data }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob), link = h('a', { href: url, download: filename });
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Saved to your Downloads folder.');
+  };
+  let query = '';
+  const root = h('div', { class: 'settings-tools' }), list = h('div', { class: 'settings-tools' });
+  const nav = h('div', { class: 'settings-nav' }), search = h('input', { class: 'settings-search', type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', oninput: e => { query = e.target.value.toLowerCase(); updateVisibility(); } });
+  const groups = categories.map(category => {
+    const group = h('section', { class: 'settings-group', 'data-category': category.name, 'data-terms': `${category.name} ${category.terms}`.toLowerCase() }, h('h2', {}, category.name), h('div', { class: 'card' }, ...category.content));
+    return group;
+  });
+  const profileGroup = h('section', { class: 'settings-group', 'data-category': 'Profiles', 'data-terms': 'profile profiles import export backup restore json'.toLowerCase() });
+  function updateVisibility() {
+    const all = [ ...groups, profileGroup ];
+    for (const group of all) group.hidden = (settingsTab !== 'All' && settingsTab !== group.dataset.category) || (query && !`${group.dataset.terms} ${group.textContent}`.toLowerCase().includes(query));
+    for (const button of nav.querySelectorAll('button')) button.classList.toggle('selected', button.textContent === settingsTab);
+  }
+  async function renderProfiles() {
+    const saved = await call('profiles').catch(() => ({})), names = Object.keys(saved).sort((a, b) => a.localeCompare(b));
+    const rows = names.map(name => h('div', { class: 'profile-row' }, h('span', { title: name }, name),
+      h('button', { onclick: () => apply(saved[name]).then(() => toast(`Applied ${name}`), e => toast(e.message)) }, 'Apply'),
+      h('button', { class: 'danger', title: `Delete ${name}`, onclick: () => { const { [name]: _, ...rest } = saved; saveProfiles(rest).catch(e => toast(e.message)); } }, 'Delete')));
+    profileGroup.replaceChildren(h('h2', {}, 'Profiles & backup'),
+      h('div', { class: 'card' }, h('div', { class: 'note' }, 'Save named setups, or move your settings between devices.'),
+        h('div', { class: 'profile-list' }, ...rows),
+        nameRow('Name of a new profile', 'Save current', async name => saveProfiles({ ...saved, [name]: await capture() })),
+        h('div', { class: 'settings-actions' },
+          h('button', { onclick: async () => exportFile(await capture(), 'taskbar-app-settings.json') }, 'Export settings'),
+          // Choosing a file takes the focus, which would close this.
+          h('button', { onclick: () => call('busy', { on: 1 }).then(() => file.click()) }, 'Import settings'))));
+    updateVisibility();
+  }
+  const file = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none', oncancel: () => call('busy', { on: 0 }), onchange: async e => {
+    call('busy', { on: 0 });
+    const picked = e.target.files?.[0]; e.target.value = ''; if (!picked) return;
+    try { const document = JSON.parse(await picked.text()); if (document.format !== 'taskbar-app-settings' || document.version !== 1) throw Error('This settings file format is not supported.'); await apply(document.settings); toast('Settings imported'); }
+    catch (error) { toast(error.message || 'Could not import settings.'); }
+  } });
+  const render = () => {
+    nav.replaceChildren(...['All', ...categories.map(category => category.name), 'Profiles'].map(name => h('button', { class: name === settingsTab ? 'selected' : '', onclick: () => { settingsTab = name; updateVisibility(); } }, name)));
+    renderProfiles(); list.replaceChildren(...groups, profileGroup); updateVisibility();
+    root.replaceChildren(nav, search, list, file);
+  };
+  render();
+  return [root];
 }
 
 // ---------------------------------------------------------------- notifications and the calendar
@@ -563,7 +716,7 @@ function show(view) {
   if (view === 'dock-settings') {
     $('bar').replaceChildren(h('button', { class: 'plain', onclick: () => show('quick') }, glyph('\uE72B'), 'Quick settings'), h('div', { class: 'gap' }),
       h('button', { class: 'plain dim', onclick: () => openApp('windows-settings') }, 'Windows settings ↗'));
-    return call('options').then(options => $('main').replaceChildren(h('h1', {}, 'Dock settings'), ...dockCards(options)));
+    return call('options').then(options => $('main').replaceChildren(h('h1', {}, 'Settings'), ...dockCards(options)));
   }
   if (view === 'notifications') return Promise.resolve($('main').replaceChildren(...notificationsPage()));
   if (PAGES[view]) return Promise.resolve($('main').replaceChildren(...PAGES[view]()));

@@ -1,0 +1,18 @@
+{
+  "name": "Windows tools",
+  "description": "The tools and folders that Windows hides away",
+  "version": "1.0",
+  "author": "windows-task-bar",
+  "icon": "EC7A",
+  "commands": [
+    { "title": "Device Manager", "words": "drivers hardware", "icon": "E772", "open": "devmgmt.msc" },
+    { "title": "Disk Management", "words": "partition format drive", "icon": "EDA2", "open": "diskmgmt.msc" },
+    { "title": "Services", "words": "background", "open": "services.msc" },
+    { "title": "Event Viewer", "words": "logs errors crash", "open": "eventvwr.msc" },
+    { "title": "Network connections", "words": "adapter ethernet ip", "icon": "E968", "open": "ncpa.cpl" },
+    { "title": "Environment variables", "words": "path", "run": "rundll32.exe", "arguments": ["sysdm.cpl,EditEnvironmentVariables"] },
+    { "title": "Startup folder", "words": "login autostart", "icon": "E8B7", "open": "shell:startup" },
+    { "title": "Temporary files folder", "words": "temp tmp", "icon": "E8B7", "open": "%TEMP%" },
+    { "title": "AppData folder", "words": "roaming settings", "icon": "E8B7", "open": "%APPDATA%" }
+  ]
+}

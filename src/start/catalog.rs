@@ -1,0 +1,324 @@
+//! The catalog of approved extensions: the `extensions` folder of this project on GitHub.
+//!
+//! Whatever is merged there can be installed from the settings. `catalog.json` lists it,
+//! with a checksum of every file, and a test keeps that list up to date.
+
+use super::extensions::{self, MANIFEST};
+use crate::http;
+use std::path::Path;
+use windows::Data::Json::{JsonArray, JsonObject, JsonValue};
+use windows::Security::Cryptography::Core::{HashAlgorithmNames, HashAlgorithmProvider};
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::UI::Shell::*;
+use windows::core::{HSTRING, PCWSTR};
+
+const ADDRESS: &str = "https://raw.githubusercontent.com/vlyth-exe/windows-task-bar/main/extensions";
+const LIST: &str = "catalog.json";
+/// In the folder of what was installed from here: which files it got.
+const RECEIPT: &str = ".catalog";
+const MOST_FILES: usize = 20;
+
+struct Item {
+    id: String,
+    /// Name and checksum.
+    files: Vec<(String, String)>,
+    json: JsonObject,
+}
+
+impl Item {
+    fn receipt(&self) -> String {
+        self.files.iter().map(|(name, hash)| format!("{hash} {name}\n")).collect()
+    }
+
+    fn state(&self, folder: &Path) -> &'static str {
+        let own = folder.join(&self.id);
+        if !own.exists() {
+            return "new";
+        }
+        match std::fs::read_to_string(own.join(RECEIPT)) {
+            Ok(receipt) if receipt == self.receipt() => "installed",
+            Ok(_) => "update",
+            Err(_) => "yours",
+        }
+    }
+}
+
+/// Gets a file of the catalog.
+fn fetch(path: &str) -> Result<Vec<u8>, String> {
+    // For trying out changes to the catalog before they're merged.
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("TASKBAR_CATALOG") {
+        return std::fs::read(Path::new(&folder).join(path)).map_err(|error| error.to_string());
+    }
+    http::get_bytes(&format!("{ADDRESS}/{path}"))
+        .map_err(|error| format!("Could not reach the catalog: {}", error.message()))
+}
+
+/// Everything in it as JSON, each with a `state`: new, installed, update, or yours if there's
+/// a folder with that name from somewhere else.
+pub fn list() -> Result<String, String> {
+    let folder = extensions::folder().ok_or("There's no folder for extensions.")?;
+    let list = JsonArray::new().map_err(|error| error.message())?;
+    for item in read(&fetch(LIST)?)? {
+        let add = || {
+            let state = JsonValue::CreateStringValue(&HSTRING::from(item.state(&folder)))?;
+            item.json.SetNamedValue(&HSTRING::from("state"), &state)?;
+            list.Append(&JsonValue::Parse(&item.json.Stringify()?)?)
+        };
+        add().map_err(|error| error.message())?;
+    }
+    list.Stringify().map(|json| json.to_string()).map_err(|error| error.message())
+}
+
+/// Installs or updates one. New ones are turned on, and updated ones stay as they were.
+pub fn install(id: &str) -> Result<(), String> {
+    let folder = extensions::folder().ok_or("There's no folder for extensions.")?;
+    install_in(&folder, id, fetch)
+}
+
+fn install_in(
+    folder: &Path,
+    id: &str,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let items = read(&fetch(LIST)?)?;
+    let item = items.into_iter().find(|item| item.id == id).ok_or("That's no longer in the catalog.")?;
+    let state = item.state(folder);
+    if state == "yours" {
+        return Err(format!("You already have your own extension in a folder called {id}."));
+    }
+    // Nothing is written until everything has arrived.
+    let mut files = Vec::new();
+    for (name, hash) in &item.files {
+        let bytes = fetch(&format!("{id}/{name}"))?;
+        if sha256(&bytes).map_err(|error| error.message())? != *hash {
+            return Err("A file isn't the one that was approved. Try again in a few minutes.".into());
+        }
+        files.push((name, bytes));
+    }
+    let own = folder.join(id);
+    let write = || {
+        std::fs::create_dir_all(&own)?;
+        // If this gets interrupted, it's an update that still has to be done.
+        std::fs::write(own.join(RECEIPT), "unfinished")?;
+        for (name, bytes) in &files {
+            std::fs::write(own.join(name), bytes)?;
+        }
+        std::fs::write(own.join(RECEIPT), item.receipt())
+    };
+    write().map_err(|error: std::io::Error| error.to_string())?;
+    if state == "new" { extensions::set_enabled_in(folder, id, true) } else { Ok(()) }
+}
+
+/// Moves the folder of an extension to the Recycle Bin.
+pub fn remove(id: &str) -> Result<(), String> {
+    let folder = extensions::folder().ok_or("There's no folder for extensions.")?;
+    if !extensions::all().iter().any(|extension| extension.id == id) {
+        return Err("That extension is gone.".into());
+    }
+    extensions::set_enabled_in(&folder, id, false)?;
+    // It takes a list that ends with an empty one.
+    let path: Vec<u16> = folder.join(id).to_string_lossy().encode_utf16().chain([0, 0]).collect();
+    let mut job = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(path.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING).0 as u16,
+        ..Default::default()
+    };
+    let result = unsafe { SHFileOperationW(&mut job) };
+    if result == 0 && !job.fAnyOperationsAborted.as_bool() {
+        Ok(())
+    } else {
+        Err("Could not remove its folder. It's turned off.".into())
+    }
+}
+
+fn sha256(bytes: &[u8]) -> windows::core::Result<String> {
+    let hasher = HashAlgorithmProvider::OpenAlgorithm(&HashAlgorithmNames::Sha256()?)?;
+    let hash = hasher.HashData(&CryptographicBuffer::CreateFromByteArray(bytes)?)?;
+    Ok(CryptographicBuffer::EncodeToHexString(&hash)?.to_string())
+}
+
+fn is_id(id: &str) -> bool {
+    let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    (1..=40).contains(&id.len()) && id.chars().all(is_fine)
+}
+
+/// Only plain names, so that nothing can end up in another folder.
+fn is_file_name(name: &str) -> bool {
+    let is_fine = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    (1..=60).contains(&name.len()) && !name.starts_with('.') && !name.ends_with('.') && name.chars().all(is_fine)
+}
+
+/// Skips what this version doesn't understand.
+fn read(list: &[u8]) -> Result<Vec<Item>, String> {
+    let json = JsonObject::Parse(&HSTRING::from(&*String::from_utf8_lossy(list)));
+    let list = json.and_then(|json| json.GetNamedArray(&HSTRING::from("extensions")));
+    let list = list.map_err(|_| "The catalog can't be read.")?;
+    let items = (0..list.Size().unwrap_or(0)).filter_map(|index| read_item(list.GetObjectAt(index).ok()?));
+    Ok(items.collect())
+}
+
+fn read_item(json: JsonObject) -> Option<Item> {
+    let id = json.GetNamedString(&HSTRING::from("id")).ok()?.to_string();
+    let list = json.GetNamedArray(&HSTRING::from("files")).ok()?;
+    let mut files = Vec::new();
+    for index in 0..list.Size().ok()? {
+        let file = list.GetObjectAt(index).ok()?;
+        let text = |name: &str| file.GetNamedString(&HSTRING::from(name)).ok().map(|text| text.to_string());
+        files.push((text("name")?, text("sha256")?));
+    }
+    let is_fine = is_id(&id)
+        && files.len() <= MOST_FILES
+        && files.iter().all(|(name, _)| is_file_name(name))
+        && files.iter().any(|(name, _)| name == MANIFEST);
+    is_fine.then_some(Item { id, files, json })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::quote;
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    fn catalog() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions")
+    }
+    fn local(path: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(catalog().join(path)).map_err(|error| error.to_string())
+    }
+
+    /// What `catalog.json` should be. Panics for what can't be approved.
+    fn make() -> String {
+        let mut keywords = std::collections::HashMap::new();
+        let mut items = Vec::new();
+        let mut all = extensions::all_in(&catalog());
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        let folders = std::fs::read_dir(catalog()).unwrap().flatten().filter(|entry| entry.path().is_dir());
+        assert_eq!(folders.count(), all.len(), "every folder needs an {MANIFEST}");
+        for extension in all {
+            let id = &extension.id;
+            assert!(is_id(id), "{id}: only small letters, digits and hyphens in the name of the folder");
+            assert!(extension.errors.is_empty(), "{id}: {:?}", extension.errors);
+            for (what, text) in [
+                ("description", &extension.description),
+                ("version", &extension.version),
+                ("author", &extension.author),
+            ] {
+                assert!(!text.is_empty(), "{id}: needs a {what}");
+            }
+            for command in extension.commands.iter().filter(|command| !command.keyword.is_empty()) {
+                let other = keywords.insert(command.keyword.to_lowercase(), id.clone());
+                assert!(other.is_none_or(|other| other == *id), "{id}: {} is already used", command.keyword);
+            }
+            let mut names: Vec<String> = std::fs::read_dir(catalog().join(id))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            assert!(names.len() <= MOST_FILES, "{id}: too many files");
+            let files = names.iter().map(|name| {
+                assert!(is_file_name(name), "{id}: {name} has another kind of name");
+                let bytes = local(&format!("{id}/{name}")).expect("only files, no folders");
+                assert!(bytes.len() <= http::MAX_REPLY, "{id}: {name} is too large");
+                let is_text = !name.ends_with(".ico") && !name.ends_with(".exe");
+                assert!(!is_text || !bytes.contains(&b'\r'), "{id}: {name} needs Unix line endings");
+                format!("        {{ \"name\": {}, \"sha256\": \"{}\" }}", quote(name), sha256(&bytes).unwrap())
+            });
+            let files: Vec<String> = files.collect();
+            let commands = extension.commands.iter().map(|command| {
+                let (title, keyword) = (quote(&command.title), quote(&command.keyword));
+                format!("        {{ \"title\": {title}, \"keyword\": {keyword} }}")
+            });
+            items.push(format!(
+                "    {{\n      \"id\": {},\n      \"name\": {},\n      \"description\": {},\n      \
+                 \"version\": {},\n      \"author\": {},\n      \"runsPrograms\": {},\n      \
+                 \"commands\": [\n{}\n      ],\n      \"files\": [\n{}\n      ]\n    }}",
+                quote(id),
+                quote(&extension.name),
+                quote(&extension.description),
+                quote(&extension.version),
+                quote(&extension.author),
+                extension.runs_programs(),
+                commands.collect::<Vec<_>>().join(",\n"),
+                files.join(",\n"),
+            ));
+        }
+        format!("{{\n  \"extensions\": [\n{}\n  ]\n}}\n", items.join(",\n"))
+    }
+
+    /// Checks everything in the catalog. `UPDATE_CATALOG=1` writes the list again.
+    #[test]
+    fn the_catalog_is_up_to_date() {
+        let list = make();
+        if std::env::var_os("UPDATE_CATALOG").is_some() {
+            std::fs::write(catalog().join(LIST), &list).unwrap();
+        }
+        let now = String::from_utf8(local(LIST).unwrap_or_default()).unwrap();
+        assert!(now == list, "run `cargo test catalog` with UPDATE_CATALOG=1, and commit {LIST}");
+        assert_eq!(read(list.as_bytes()).unwrap().len(), extensions::all_in(&catalog()).len());
+    }
+
+    #[test]
+    fn installs_and_updates() {
+        let folder = std::env::temp_dir().join(format!("taskbar-app-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let sum = |text: &str| sha256(text.as_bytes()).unwrap();
+        let (old, new) = (r#"{"commands":[{"title":"a","copy":"1"}]}"#, r#"{"commands":[{"title":"b","copy":"2"}]}"#);
+        let served = Cell::new(old);
+        let approved = Cell::new(old);
+        let fetch = |path: &str| match path {
+            LIST => Ok(format!(
+                r#"{{"extensions":[{{"id":"a","files":[{{"name":"extension.json","sha256":"{}"}}]}}]}}"#,
+                sum(approved.get())
+            )
+            .into_bytes()),
+            _ => Ok(served.get().as_bytes().to_vec()),
+        };
+        let state = || read(&fetch(LIST).unwrap()).unwrap()[0].state(&folder);
+        let first = || extensions::all_in(&folder).remove(0);
+
+        approved.set(new);
+        assert!(install_in(&folder, "a", fetch).is_err(), "not what was approved");
+        assert_eq!(state(), "new", "and nothing was written");
+        approved.set(old);
+        install_in(&folder, "a", fetch).unwrap();
+        assert!(first().enabled && state() == "installed");
+
+        std::fs::write(folder.join("a\\notes.txt"), "mine").unwrap();
+        extensions::set_enabled_in(&folder, "a", false).unwrap();
+        approved.set(new);
+        served.set(new);
+        assert_eq!(state(), "update");
+        install_in(&folder, "a", fetch).unwrap();
+        assert!(!first().enabled && first().commands[0].title == "b" && state() == "installed");
+        assert!(folder.join("a\\notes.txt").exists(), "what it saved stays");
+
+        std::fs::remove_file(folder.join("a").join(RECEIPT)).unwrap();
+        assert_eq!(state(), "yours");
+        assert!(install_in(&folder, "a", fetch).is_err(), "never replaces someone's own");
+        assert!(install_in(&folder, "other", fetch).is_err());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn files_stay_in_their_folder() {
+        for name in ["..", ".catalog", "a/b", "a\\b", "C:x", "", "a."] {
+            assert!(!is_file_name(name), "{name}");
+        }
+        for id in ["..", "A", "a b", "", "a/b"] {
+            assert!(!is_id(id), "{id}");
+        }
+    }
+
+    /// Everything in the catalog that answers while typing has to work.
+    #[test]
+    fn approved_programs_answer() {
+        let commands: Vec<_> = extensions::all_in(&catalog()).into_iter().flat_map(|e| e.commands).collect();
+        for (typed, wanted) in [("kill taskbar_app", "Stop taskbar_app"), ("text aGk=", "hi"), ("new ", "-")] {
+            let found = extensions::asked(&commands, typed).unwrap().launches[0].results(|| true);
+            assert!(found[0].title.to_lowercase().contains(&wanted.to_lowercase()), "{typed}: {:?}", found[0]);
+        }
+    }
+}

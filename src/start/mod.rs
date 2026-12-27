@@ -5,6 +5,8 @@
 
 mod act;
 mod calc;
+pub mod catalog;
+pub mod extensions;
 mod field;
 mod hook;
 mod memory;
@@ -19,13 +21,14 @@ use crate::monitor::Monitor;
 use crate::{app_windows, icons, peek};
 use crate::settings::{self, Style};
 use crate::surface::Surface;
+use extensions::{Command, Launch};
 use field::Field;
 pub use hook::set_enabled;
 use memory::Memory;
-use search::{Action, App, Entry, Icon, Power, Scope};
+use search::{Action, App, Entry, Icon, Power, Scope, Sources};
 use sources::{Files, Picture};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use view::{COLUMNS, Direction, HEIGHT, Look, Page, Painter, Pictures, RADIUS, ROWS, View, WIDTH};
@@ -48,6 +51,8 @@ const WM_FOUND: u32 = WM_APP + 2;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Goes up when what's typed changes, so that extensions stop looking for the old text.
+static QUESTION: AtomicU32 = AtomicU32::new(0);
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -88,6 +93,9 @@ fn run() -> Result<()> {
 
 enum Found {
     Apps(Vec<App>),
+    Commands(Vec<Command>),
+    /// From extensions, for the question with this number.
+    Answers(u32, Vec<Entry>),
     Picture(String, Option<Picture>),
     /// For this query.
     Files(String, Vec<Entry>),
@@ -99,9 +107,15 @@ enum ShellJob {
     Picture(String, i32),
 }
 
+struct Question {
+    number: u32,
+    launches: Vec<Launch>,
+}
+
 enum FileJob {
     Find(String),
     Recent,
+    Commands,
 }
 
 struct Menu {
@@ -114,11 +128,16 @@ struct Menu {
     accent: Accent,
     shell: Sender<ShellJob>,
     file_finder: Sender<FileJob>,
+    asker: Sender<Question>,
     found: Receiver<Found>,
 
     memory: Memory,
     apps: Vec<App>,
     apps_from: Option<Instant>,
+    /// Of the extensions that are turned on.
+    commands: Vec<Command>,
+    /// What their programs found. `None` while they're still looking.
+    answers: Option<Vec<Entry>>,
     pictures: Pictures,
     recent: Vec<Entry>,
     /// Files that fit the query.
@@ -207,17 +226,20 @@ fn show_options(hwnd: HWND, at: (i32, i32)) {
         let index = menu.item_at(at)?;
         menu.choose(Some(index));
         let entry = menu.page.items[index].entry.clone();
-        let pinned = matches!(&entry.action, Action::App(id) if menu.memory.pins.contains(id));
-        Some((entry, pinned))
+        let id = menu.id_of(&entry);
+        let pinned = id.as_ref().is_some_and(|id| menu.memory.pins.contains(id));
+        Some((entry, id, pinned))
     });
-    let Some(Some((entry, pinned))) = entry else { return };
+    let Some(Some((entry, id, pinned))) = entry else { return };
+    let pin = (OPTION_PIN, if pinned { "Unpin" } else { "Pin" });
     let options: &[(i32, &str)] = match entry.action {
         Action::App(_) => &[
-            (OPTION_PIN, if pinned { "Unpin" } else { "Pin" }),
+            pin,
             (OPTION_ADMIN, "Run as administrator"),
         ],
         Action::Run(..) => &[(OPTION_ADMIN, "Run as administrator")],
         Action::File(_) => &[(OPTION_FOLDER, "Show in folder")],
+        _ if id.is_some() => &[pin],
         _ => return,
     };
     let choice = unsafe {
@@ -233,9 +255,11 @@ fn show_options(hwnd: HWND, at: (i32, i32)) {
         choice
     };
     with_menu(|menu| match (choice, &entry.action) {
-        (OPTION_PIN, Action::App(id)) => {
-            menu.memory.toggle_pin(id);
-            menu.refresh();
+        (OPTION_PIN, _) => {
+            if let Some(id) = &id {
+                menu.memory.toggle_pin(id);
+                menu.refresh();
+            }
         }
         (OPTION_ADMIN, Action::App(id)) => {
             act::open(format!("shell:AppsFolder\\{id}"), true);
@@ -322,6 +346,12 @@ impl Menu {
                 Found::Picture(name, picture)
             }
         });
+        let asker = worker(window, sender.clone(), || |question: Question| {
+            let is_wanted = || QUESTION.load(Ordering::Relaxed) == question.number;
+            let launches = question.launches.iter();
+            let answers = launches.flat_map(|launch| launch.results(is_wanted)).collect();
+            Found::Answers(question.number, answers)
+        });
         let file_finder = worker(window, sender, || {
             let mut files = Files::new();
             move |job| match job {
@@ -329,11 +359,13 @@ impl Menu {
                     let entries = files.find(&query);
                     Found::Files(query, entries)
                 }
+                FileJob::Commands => Found::Commands(extensions::commands()),
                 FileJob::Recent => Found::Recent(sources::recent_files(ROWS)),
             }
         });
         let _ = shell.send(ShellJob::Apps);
         let _ = file_finder.send(FileJob::Recent);
+        let _ = file_finder.send(FileJob::Commands);
         Ok(Self {
             hwnd,
             glass,
@@ -344,10 +376,13 @@ impl Menu {
             accent: Accent::load(),
             shell,
             file_finder,
+            asker,
             found,
             memory: Memory::load(),
             apps: Vec::new(),
             apps_from: None,
+            commands: Vec::new(),
+            answers: None,
             pictures: Pictures::new(),
             recent: Vec::new(),
             files: Vec::new(),
@@ -386,6 +421,7 @@ impl Menu {
             let _ = self.shell.send(ShellJob::Apps);
         }
         let _ = self.file_finder.send(FileJob::Recent);
+        let _ = self.file_finder.send(FileJob::Commands); // they may have been edited
 
         OPEN.store(true, Ordering::Relaxed);
         self.start_over();
@@ -408,6 +444,7 @@ impl Menu {
         if !OPEN.swap(false, Ordering::Relaxed) {
             return;
         }
+        QUESTION.fetch_add(1, Ordering::Relaxed); // nobody waits for the answers now
         unsafe {
             if give_back && !self.previous.is_invalid() {
                 let _ = SetForegroundWindow(self.previous);
@@ -436,6 +473,19 @@ impl Menu {
                     self.apps = apps;
                     self.apps_from = Some(Instant::now());
                     changed = true;
+                }
+                Found::Commands(commands) => {
+                    if self.commands != commands {
+                        self.commands = commands;
+                        self.ask_extensions();
+                        changed = true;
+                    }
+                }
+                Found::Answers(number, answers) => {
+                    if number == QUESTION.load(Ordering::Relaxed) {
+                        self.answers = Some(answers);
+                        changed = true;
+                    }
                 }
                 Found::Picture(name, picture) => {
                     self.pictures.insert(name, picture);
@@ -477,10 +527,19 @@ impl Menu {
         } else if self.windows.is_none() {
             self.windows = Some(self.open_windows());
         }
-        if !self.field.text.trim().is_empty() {
+        if let Some(asked) = extensions::asked(&self.commands, &self.field.text) {
+            self.entries = asked.entries;
+            let is_looking = !asked.launches.is_empty() && self.answers.is_none();
+            self.entries.extend(self.answers.iter().flatten().cloned());
+            // Not while more is coming, or Enter could search the web by accident.
+            if !is_looking && !rest.is_empty() {
+                self.entries.push(search::web(rest));
+            }
+        } else if !self.field.text.trim().is_empty() {
             let files = if self.wanted_files().is_none() { &self.recent } else { &self.files };
             let windows = self.windows.as_deref().unwrap_or_default();
-            self.entries = search::find_in(scope, rest, &self.apps, windows, files);
+            let from = Sources { apps: &self.apps, commands: &self.commands, windows, files };
+            self.entries = search::find_in(scope, rest, from);
         } else if self.all_apps {
             let entry = |app: &App| Entry { detail: String::new(), ..app.entry() };
             self.entries = self.apps.iter().map(entry).collect();
@@ -503,8 +562,30 @@ impl Menu {
 
     /// What to look for among files, if anything.
     fn wanted_files(&self) -> Option<&str> {
+        if extensions::asked(&self.commands, &self.field.text).is_some() {
+            return None;
+        }
         let (scope, rest) = Scope::of(&self.field.text);
         (matches!(scope, Scope::Everything | Scope::Files) && !rest.is_empty()).then_some(rest)
+    }
+
+    /// Asks the programs of extensions, if this starts with one of their keywords.
+    fn ask_extensions(&mut self) {
+        let number = QUESTION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.answers = None;
+        if let Some(asked) = extensions::asked(&self.commands, &self.field.text)
+            && !asked.launches.is_empty()
+        {
+            let _ = self.asker.send(Question { number, launches: asked.launches });
+        }
+    }
+
+    /// What it's pinned by, if it can be.
+    fn id_of(&self, entry: &Entry) -> Option<String> {
+        match &entry.action {
+            Action::App(id) => Some(id.clone()),
+            _ => self.commands.iter().find(|command| command.entry() == *entry).map(|command| command.id.clone()),
+        }
     }
 
     /// The one that was used last comes first.
@@ -533,10 +614,16 @@ impl Menu {
         self.page = if !self.is_home() {
             self.first = self.first.min(self.entries.len().saturating_sub(ROWS));
             let (scope, rest) = Scope::of(&self.field.text);
-            Page::list(&self.entries, self.first, scope.note(rest))
+            let asked = extensions::asked(&self.commands, &self.field.text);
+            let is_looking = self.answers.is_none() && asked.is_some_and(|asked| !asked.launches.is_empty());
+            let note = if is_looking { "Looking…" } else { scope.note(rest) };
+            Page::list(&self.entries, self.first, note)
         } else {
-            let by_id = |id: &String| self.apps.iter().find(|app| app.id == *id);
-            let pins = self.memory.pins.iter().filter_map(by_id).map(App::entry).collect();
+            let by_id = |id: &String| {
+                let app = self.apps.iter().find(|app| app.id == *id).map(App::entry);
+                app.or_else(|| self.commands.iter().find(|command| command.id == *id).map(Command::entry))
+            };
+            let pins = self.memory.pins.iter().filter_map(by_id).collect();
             let is_used = |app: &&App| app.uses > 0 && !self.memory.pins.contains(&app.id);
             let mut used: Vec<&App> = self.apps.iter().filter(is_used).collect();
             used.sort_by_key(|app| std::cmp::Reverse(app.uses));
@@ -646,6 +733,7 @@ impl Menu {
         } else {
             self.files.clear();
         }
+        self.ask_extensions();
         self.start_over();
     }
 
@@ -783,7 +871,13 @@ impl Menu {
                 }
                 act::open(format!("shell:AppsFolder\\{id}"), as_admin);
             }
-            Action::File(path) => act::open(path, false),
+            Action::File(path) | Action::Go(path) => act::open(path, false),
+            Action::Launch(launch) => act::launch(launch),
+            Action::Type(text) => {
+                self.field.clear();
+                self.field.insert(&text);
+                return self.query_changed();
+            }
             Action::Open(page) => act::open(page.to_string(), false),
             Action::Run(runner, command) => act::run(runner, &command, as_admin),
             Action::Window(hwnd) => app_windows::activate(HWND(hwnd as _)),
@@ -794,5 +888,56 @@ impl Menu {
             }
         }
         self.close(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a real desktop: run with `--ignored`. Never shows the menu.
+    #[test]
+    #[ignore]
+    fn extensions_answer_while_typing() {
+        let folder = std::env::temp_dir().join(format!("taskbar-app-menu-{}", std::process::id()));
+        // Nothing else in the tests that's ignored needs this.
+        unsafe { std::env::set_var("APPDATA", &folder) };
+        extensions::create("Tools").unwrap();
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut menu = Menu::new().unwrap();
+        let wait = |menu: &mut Menu, is_done: &dyn Fn(&Menu) -> bool| {
+            let since = Instant::now();
+            while !is_done(menu) {
+                assert!(since.elapsed() < Duration::from_secs(15), "nothing arrived");
+                std::thread::sleep(Duration::from_millis(10));
+                menu.take_found();
+            }
+        };
+        let write = |menu: &mut Menu, text: &str| text.encode_utf16().for_each(|unit| menu.typed(unit));
+        wait(&mut menu, &|menu| !menu.commands.is_empty());
+
+        write(&mut menu, "gh");
+        assert_eq!(menu.entries[0].title, "Search GitHub for …");
+        menu.act(0, false);
+        assert_eq!(menu.field.text, "gh ", "waits for what to search");
+        write(&mut menu, "rust");
+        let titles = |menu: &Menu| menu.entries.iter().map(|entry| entry.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&menu), ["Search GitHub for rust", "Search the web for “gh rust”"]);
+
+        menu.field.clear();
+        menu.query_changed();
+        write(&mut menu, "ps power");
+        assert!(menu.entries.is_empty(), "Enter does nothing until there are answers");
+        wait(&mut menu, &|menu| menu.answers.is_some());
+        assert!(titles(&menu)[0].to_lowercase().starts_with("power"), "{:?}", titles(&menu));
+
+        // Pinned like an app, and still there after typing something else.
+        let command = menu.commands[0].clone();
+        assert_eq!(menu.id_of(&command.entry()), Some(command.id.clone()));
+        menu.memory.toggle_pin(&command.id);
+        menu.field.clear();
+        menu.query_changed();
+        assert_eq!(menu.page.items[0].entry.title, "Open the Tools folder");
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

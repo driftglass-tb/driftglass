@@ -1,0 +1,27 @@
+{
+  "name": "NAME",
+  "description": "What it does, in a few words",
+  "version": "1.0",
+  "icon": "EA86",
+  "commands": [
+    {
+      "title": "Open the NAME folder",
+      "words": "extension edit example",
+      "icon": "E8B7",
+      "open": "{folder}"
+    },
+    {
+      "title": "Search GitHub for {query}",
+      "keyword": "gh",
+      "icon": "E774",
+      "open": "https://github.com/search?q={query}"
+    },
+    {
+      "title": "Biggest processes",
+      "keyword": "ps",
+      "icon": "E9D9",
+      "run": "results.ps1",
+      "results": true
+    }
+  ]
+}

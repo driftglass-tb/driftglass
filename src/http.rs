@@ -6,7 +6,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 const TIMEOUT_MS: i32 = 15_000;
-const MAX_REPLY: usize = 1 << 20;
+pub const MAX_REPLY: usize = 1 << 20;
 
 /// Closes itself. Declared in order, these close children before parents.
 struct Handle(*mut c_void);
@@ -25,6 +25,10 @@ impl Drop for Handle {
 
 /// Gets any `https://` address.
 pub fn get_url(url: &str) -> Result<String> {
+    get_bytes(url).map(|reply| String::from_utf8_lossy(&reply).into_owned())
+}
+
+pub fn get_bytes(url: &str) -> Result<Vec<u8>> {
     let rest = url.strip_prefix("https://");
     let rest = rest.ok_or_else(|| Error::new(E_FAIL, "The address must start with https://"))?;
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -34,10 +38,14 @@ pub fn get_url(url: &str) -> Result<String> {
         return Err(Error::new(E_FAIL, "That web address isn't supported"));
     }
     let path = path.split('#').next().unwrap_or_default();
-    get(host, &if path.starts_with('/') { path.to_string() } else { format!("/{path}") })
+    request(host, &if path.starts_with('/') { path.to_string() } else { format!("/{path}") })
 }
 
 pub fn get(host: &str, path: &str) -> Result<String> {
+    request(host, path).map(|reply| String::from_utf8_lossy(&reply).into_owned())
+}
+
+fn request(host: &str, path: &str) -> Result<Vec<u8>> {
     unsafe {
         let session = Handle::new(WinHttpOpen(
             PCWSTR::null(), // no app name
@@ -81,7 +89,7 @@ pub fn get(host: &str, path: &str) -> Result<String> {
             let mut read = 0;
             WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read)?;
             if read == 0 {
-                return Ok(String::from_utf8_lossy(&reply).into_owned());
+                return Ok(reply);
             }
             reply.extend_from_slice(&buffer[..read as usize]);
             if reply.len() > MAX_REPLY {

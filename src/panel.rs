@@ -12,6 +12,7 @@ use crate::render::DOCK_RADIUS;
 use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
 use crate::bar::press_keys;
+use crate::start::{catalog, extensions};
 use crate::{AnyResult, autostart, bar, http, quick, timer, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -449,7 +450,7 @@ fn handle(hwnd: HWND, message: &JsonObject) {
     let result = match text("call").as_str() {
         "load" => Ok(format!(
             "{{\"state\":{},\"locale\":{},\"view\":{}}}",
-            load_state().unwrap_or("null".into()),
+            load_json("widgets.json").unwrap_or("null".into()),
             quote(&weather::locale()),
             quote(KIND.get().views[VIEW.get()]),
         )),
@@ -458,7 +459,7 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             focus_page();
             done()
         }
-        "save" => save_state(&text("state")).map(|_| "null".into()).map_err(|e| e.to_string()),
+        "save" => save_json("widgets.json", &text("state")).map(|_| "null".into()).map_err(|e| e.to_string()),
         "view" => {
             VIEW.set(view_index(KIND.get(), &text("view")));
             done()
@@ -492,6 +493,24 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         }
         "options" => Ok(options()),
         "setOption" => set_option(&text("name"), number("value")).map(|()| "null".into()),
+        "profiles" => Ok(load_json("profiles.json").unwrap_or("{}".into())),
+        "saveProfiles" => {
+            save_json("profiles.json", &text("profiles")).map(|_| "null".into()).map_err(|e| e.to_string())
+        }
+        "extensions" => Ok(list_extensions()),
+        "setExtension" => {
+            extensions::set_enabled(&text("extension"), number("on") != 0.0).map(|()| "null".into())
+        }
+        "catalog" => return in_background(hwnd, id, catalog::list),
+        "installExtension" => {
+            let extension = text("extension");
+            return in_background(hwnd, id, move || catalog::install(&extension).map(|()| String::new()));
+        }
+        "removeExtension" => catalog::remove(&text("extension")).map(|()| "null".into()),
+        "newExtension" => extensions::create(&text("name"))
+            .and_then(|id| extensions::show_folder(&id))
+            .map(|()| "null".into()),
+        "openExtension" => extensions::show_folder(&text("extension")).map(|()| "null".into()),
         "setHotkey" => match Hotkey::new(number("modifiers") as u32, number("key") as u32) {
             Some(hotkey) if bar::change_hotkey(hotkey) => {
                 hotkey.save();
@@ -593,9 +612,11 @@ pub fn quote(text: &str) -> String {
 
 /// The app's own settings, for the settings window.
 fn options() -> String {
+    let hotkey = Hotkey::load();
     format!(
         "{{\"fullWidth\":{},\"login\":{},\"fullscreenTime\":{},\"timerSound\":{},\"startMenu\":{},\
-         \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"calendarFolded\":{},\"hotkey\":{}}}",
+         \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"calendarFolded\":{},\"hotkey\":{},\
+         \"hotkeyModifiers\":{},\"hotkeyKey\":{}}}",
         settings::load_style() == Style::Bar,
         autostart::is_enabled(),
         settings::fullscreen_time(),
@@ -605,7 +626,9 @@ fn options() -> String {
         settings::glass_tint(),
         has_glass(),
         settings::calendar_folded(),
-        quote(&Hotkey::load().to_string()),
+        quote(&hotkey.to_string()),
+        hotkey.modifiers.0,
+        hotkey.key,
     )
 }
 
@@ -628,6 +651,30 @@ fn set_option(name: &str, value: f64) -> Result<(), String> {
     }
     bar::reload();
     Ok(())
+}
+
+/// The start menu's extensions, for the settings window.
+fn list_extensions() -> String {
+    let list = |items: Vec<String>| format!("[{}]", items.join(","));
+    let extensions = extensions::all().into_iter().map(|extension| {
+        let commands = extension.commands.iter().map(|command| {
+            format!("{{\"title\":{},\"keyword\":{}}}", quote(&command.title), quote(&command.keyword))
+        });
+        format!(
+            "{{\"id\":{},\"name\":{},\"description\":{},\"version\":{},\"author\":{},\"enabled\":{},\
+             \"runsPrograms\":{},\"commands\":{},\"errors\":{}}}",
+            quote(&extension.id),
+            quote(&extension.name),
+            quote(&extension.description),
+            quote(&extension.version),
+            quote(&extension.author),
+            extension.enabled,
+            extension.runs_programs(),
+            list(commands.collect()),
+            list(extension.errors.iter().map(|error| quote(error)).collect()),
+        )
+    });
+    list(extensions.collect())
 }
 
 fn stats() -> String {
@@ -697,9 +744,10 @@ fn data_folder(variable: &str) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// The panel's layout, notes and custom widgets, as JSON.
-fn load_state() -> Option<String> {
-    let path = data_folder("APPDATA").ok()?.join("widgets.json");
+/// Reads what a page saved: the layout, notes and custom widgets of the panel, or the
+/// profiles of the settings.
+fn load_json(file: &str) -> Option<String> {
+    let path = data_folder("APPDATA").ok()?.join(file);
     let text = std::fs::read_to_string(&path).ok()?;
     if JsonObject::Parse(&HSTRING::from(&text)).is_err() {
         // Keep it, in case someone can rescue what's inside.
@@ -709,11 +757,11 @@ fn load_state() -> Option<String> {
     Some(text)
 }
 
-fn save_state(text: &str) -> std::io::Result<()> {
+fn save_json(file: &str, text: &str) -> std::io::Result<()> {
     if JsonObject::Parse(&HSTRING::from(text)).is_err() {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    let path = data_folder("APPDATA")?.join("widgets.json");
+    let path = data_folder("APPDATA")?.join(file);
     // Written in full before it replaces the old one, so a crash can't lose both.
     let new = path.with_extension("new.json");
     std::fs::write(&new, text)?;

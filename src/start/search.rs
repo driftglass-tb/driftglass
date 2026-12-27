@@ -1,6 +1,7 @@
 //! What the start menu can find, and what comes first.
 
 use super::calc;
+use super::extensions::{Command, Launch};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -16,6 +17,12 @@ pub enum Action {
     /// Goes to an open window, by its handle.
     Window(isize),
     AllApps,
+    /// What an extension opens: an address or a path.
+    Go(String),
+    /// Starts the program of an extension.
+    Launch(Launch),
+    /// Puts this in the search box.
+    Type(String),
 }
 
 /// What runs a command.
@@ -91,10 +98,20 @@ impl Scope {
     }
 }
 
-/// Everything that fits in one scope. `windows` and `files` are what's there to choose from.
-pub fn find_in(scope: Scope, rest: &str, apps: &[App], windows: &[Entry], files: &[Entry]) -> Vec<Entry> {
+/// What there is to choose from.
+#[derive(Clone, Copy, Default)]
+pub struct Sources<'a> {
+    pub apps: &'a [App],
+    pub commands: &'a [Command],
+    pub windows: &'a [Entry],
+    pub files: &'a [Entry],
+}
+
+/// Everything that fits in one scope.
+pub fn find_in(scope: Scope, rest: &str, from: Sources) -> Vec<Entry> {
+    let Sources { apps, commands: extra, windows, files } = from;
     match scope {
-        Scope::Everything => complete(rest, find(rest, apps), files),
+        Scope::Everything => complete(rest, find(rest, apps, extra), files),
         Scope::Command => commands(rest),
         Scope::Files => files.to_vec(),
         Scope::Sum => sum(rest).into_iter().collect(),
@@ -151,7 +168,7 @@ fn sum(text: &str) -> Option<Entry> {
     Some(Entry { title: answer, detail: "Press Enter to copy".into(), action, icon })
 }
 
-fn web(query: &str) -> Entry {
+pub fn web(query: &str) -> Entry {
     Entry {
         title: format!("Search the web for “{query}”"),
         detail: "Opens in your browser".into(),
@@ -245,7 +262,7 @@ const GUESS: i32 = 200;
 pub const MOST_ROWS: usize = 9;
 
 /// Everything but files, which take longer. Best first.
-fn find(query: &str, apps: &[App]) -> Vec<Entry> {
+fn find(query: &str, apps: &[App], commands: &[Command]) -> Vec<Entry> {
     if query.is_empty() {
         return Vec::new();
     }
@@ -259,6 +276,7 @@ fn find(query: &str, apps: &[App]) -> Vec<Entry> {
             found.push((score - 20, Entry { title, detail, action, icon: Icon::Glyph(*glyph) }));
         }
     }
+    found.extend(commands.iter().filter_map(|command| Some((command.score(query)?, command.entry()))));
     found.extend(settings(query).map(|(score, entry)| (score - 80, entry)));
     found.sort_by_key(|(score, _)| -score);
     tidy(&mut found);
@@ -372,7 +390,7 @@ mod tests {
         App { id: name.to_lowercase(), name: name.into(), uses }
     }
     fn titles(query: &str, apps: &[App]) -> Vec<String> {
-        find(query, apps).into_iter().map(|entry| entry.title).collect()
+        find(query, apps, &[]).into_iter().map(|entry| entry.title).collect()
     }
 
     #[test]
@@ -412,7 +430,7 @@ mod tests {
     #[test]
     fn the_web_is_always_last_and_there_is_room_for_it() {
         let files = vec![app("a", 0).entry(); 20];
-        let entries = complete("a", find("a", &vec![app("abc", 0); 10]), &files);
+        let entries = complete("a", find("a", &vec![app("abc", 0); 10], &[]), &files);
         assert_eq!(entries.len(), MOST_ROWS);
         assert_eq!(entries.last().unwrap().action, Action::Web("a".into()));
     }
@@ -435,7 +453,8 @@ mod tests {
         let windows = [window("Inbox", "Firefox"), window("Display notes", "Notepad")];
         let titles = |query: &str| -> Vec<String> {
             let (scope, rest) = Scope::of(query);
-            find_in(scope, rest, &apps, &windows, &[]).into_iter().map(|entry| entry.title).collect()
+            let from = Sources { apps: &apps, windows: &windows, ..Default::default() };
+            find_in(scope, rest, from).into_iter().map(|entry| entry.title).collect()
         };
         assert_eq!(titles(".disp"), ["Display Tool"]);
         assert_eq!(titles("."), ["Firefox", "Display Tool", "Paint"]);
