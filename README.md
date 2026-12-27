@@ -34,13 +34,19 @@ notification pane and widgets, written in Rust and plain Win32.
 
 ## Install
 
-There are no ready-made downloads yet, so it has to be built. You need:
+Download `taskbar-app.exe` from the
+[latest release](https://github.com/vlyth-exe/windows-task-bar/releases/latest), put it in a
+folder where it can stay, and run it. There's no installer, and it needs Windows 11 on an
+ordinary (x64) PC.
 
-- Windows 11 (its WebView2 is used for the panels)
-- [Rust](https://rustup.rs) 1.88 or newer
-- The "Desktop development with C++" part of the
-  [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
-  which Rust needs on Windows
+The file isn't signed, so Windows may warn about it the first time: choose **More info**, then
+**Run anyway**. If you'd rather not, build it yourself.
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs) 1.88 or newer, and the "Desktop development with C++" part
+of the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
+which Rust needs on Windows.
 
 ```powershell
 git clone https://github.com/vlyth-exe/windows-task-bar
@@ -49,6 +55,8 @@ cargo build --release
 .\target\release\taskbar-app.exe
 ```
 
+### Start, stop and remove
+
 To start it with Windows, right-click a dock, choose **Dock settings** and turn on
 **Start at login**.
 
@@ -56,7 +64,7 @@ To start it with Windows, right-click a dock, choose **Dock settings** and turn 
 **Exit**. If the app ever crashes, a second small process brings the taskbar back. If it's
 still hidden after that, run `taskbar-app.exe --restore`.
 
-**To remove it**, turn off **Start at login**, exit, and delete the folder. Its settings are
+**To remove it**, turn off **Start at login**, exit, and delete the file. Its settings are
 in the registry under `HKEY_CURRENT_USER\Software\TaskbarApp`, and its files in
 `%APPDATA%\TaskbarApp` and `%LOCALAPPDATA%\TaskbarApp`.
 
@@ -245,3 +253,7 @@ Exit the running app before a release build, because Windows doesn't let its `.e
 replaced while it runs.
 
 Built with [T3 Code](https://t3.codes) and Claude.
+
+## Licence
+
+[MIT](LICENSE)
