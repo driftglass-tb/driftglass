@@ -1,43 +1,100 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# windows task bar
+# windows-task-bar
 
-Created in [T3 Code](https://t3.codes).
+A lightweight replacement for the Windows 11 taskbar, Start menu, quick settings,
+notification pane and widgets, written in Rust and plain Win32.
 
+![Three floating docks, with the widgets panel and the notifications open](docs/overview.png)
 
-A lightweight replacement for the Windows 11 taskbar, in Rust and Win32. It hides
-the built-in taskbar and shows a floating dock on whichever monitor the mouse is
-on. When an app is maximized there, the dock tucks away: move the mouse quickly
-towards it, or touch the small hint at the bottom of the screen, to bring it back.
+<sub>The screenshots use demo data.</sub>
 
-A second dock in the bottom right has quick settings and the clock. A third in the
-bottom left has CPU and memory meters and the weather. When an app is
-maximized they all tuck away behind small hints, and the middle one shows the time.
+- **Floating docks** of frosted glass on whichever monitor the mouse is on. They tuck away
+  when an app is maximized.
+- **A Start menu** that finds apps, files, settings and windows, runs commands and does sums.
+- **Window previews**, with a look at the full-size window when you hover over one.
+- **Quick settings** for Wi-Fi, Bluetooth, sound for each app, brightness and more.
+- **Notifications** that can be snoozed, with a calendar.
+- **Widgets**, including your own, and a floating Pomodoro timer.
+- **Light**: one `.exe` of about 1 MB. The docks and the Start menu are drawn natively and use
+  roughly 20 to 40 MB of memory. The web engine for the panels only runs while one is open.
+- It follows your accent colour, and gives the Windows taskbar back whenever you want it.
 
-Opening the middle one brings out the others too, and so does holding the Windows key.
+> [!NOTE]
+> This is a personal project, developed and tested on one PC with Windows 11. It hides the
+> Windows taskbar while it runs, and restores its auto-hide setting afterwards. Nothing in
+> Windows is replaced or removed.
 
-Over fullscreen apps only the middle hint stays. Click it to open the dock, or turn
-it off in the dock settings.
+## Contents
 
-## Run
+[Install](#install) · [Docks](#docks) · [Start menu](#start-menu) ·
+[Quick settings](#quick-settings) · [Notifications](#notifications-and-calendar) ·
+[Widgets](#widgets-panel) · [Privacy](#privacy) · [Known limits](#known-limits) ·
+[How it works](#how-it-works) · [Development](#development)
 
-    cargo build --release
-    target/release/taskbar-app.exe
+## Install
 
-- **Ctrl+Alt+B** (can be changed) switches between the dock and the Windows taskbar.
-- Each app has one button. Dots under it mean that it has more than one window.
-- **Click** it to focus or minimize the window. With several windows, that goes to the
-  last used one, and then to the next with every click.
-- **Hover** over it for live previews of its windows, and over a preview to see that window
-  at full size. Click a preview to focus or minimize the window.
-- **Middle-click** to close a window.
-- **^** in the right dock opens the tray icons. They can be clicked and right-clicked as
-  usual.
-- **Right-click** for "Dock settings" and "Exit".
+There are no ready-made downloads yet, so it has to be built. You need:
 
-If the Windows taskbar is ever left hidden, run `taskbar-app.exe --restore`.
+- Windows 11 (its WebView2 is used for the panels)
+- [Rust](https://rustup.rs) 1.88 or newer
+- The "Desktop development with C++" part of the
+  [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
+  which Rust needs on Windows
+
+```powershell
+git clone https://github.com/vlyth-exe/windows-task-bar
+cd windows-task-bar
+cargo build --release
+.\target\release\taskbar-app.exe
+```
+
+To start it with Windows, right-click a dock, choose **Dock settings** and turn on
+**Start at login**.
+
+**To go back**, press **Ctrl+Alt+B** for the Windows taskbar, or right-click a dock and choose
+**Exit**. If the app ever crashes, a second small process brings the taskbar back. If it's
+still hidden after that, run `taskbar-app.exe --restore`.
+
+**To remove it**, turn off **Start at login**, exit, and delete the folder. Its settings are
+in the registry under `HKEY_CURRENT_USER\Software\TaskbarApp`, and its files in
+`%APPDATA%\TaskbarApp` and `%LOCALAPPDATA%\TaskbarApp`.
+
+## Docks
+
+The middle dock has your apps, the right one has the tray, quick settings and the clock, and
+the left one has widgets, the weather and meters for CPU and memory.
+
+When an app is maximized, they tuck away behind small hints at the bottom of the screen, and
+the middle hint shows the time. To bring them back, do one of these:
+
+- Move the mouse quickly towards the middle dock.
+- Touch a hint.
+- Hold the Windows key.
+
+Over fullscreen apps only the middle hint stays. Click it to open the docks, or turn it off
+in the dock settings. There's also a full-width bar that's always visible, for those who
+prefer it.
+
+![A preview of the Calculator above its button on the dock](docs/preview.png)
+
+| Do this | To |
+|---|---|
+| **Click** an app | Focus or minimize its window, or go through its windows if there are more |
+| **Hover** over an app | See live previews of its windows |
+| **Hover** over a preview | See that window at full size |
+| **Middle-click** an app | Close its window |
+| **Right-click** a dock | Open the dock settings or exit |
+| Click **^** | Open the tray icons, which work as usual |
+| Tap **Win** | Open the Start menu |
+| Hold **Win** | Bring out the docks |
+| **Ctrl+Alt+B** (can be changed) | Switch between the docks and the Windows taskbar |
+
+Each app has one button, and dots under it mean that it has more than one window.
 
 ## Start menu
+
+![The start menu with pinned apps and a recent file](docs/start-menu.png)
 
 Tapping the Windows key, or clicking the first button on the dock, opens our own start
 menu. Holding the key still brings out the docks, and shortcuts such as Win+E work as
@@ -53,7 +110,7 @@ result, and nothing is sent anywhere before that's chosen.
 Start with one of these to look for one kind of thing. They're the same as in PowerToys
 Run, and on their own they list everything of that kind:
 
-| | |
+| Prefix | Finds |
 |---|---|
 | `>` | Run a command: in the Command Prompt, in PowerShell, or like Win+R |
 | `.` | Apps |
@@ -62,6 +119,8 @@ Run, and on their own they list everything of that kind:
 | `<` | Open windows |
 | `=` | Sums and conversions |
 | `??` | The web |
+
+![Running a command, and converting miles to kilometres](docs/search.png)
 
 Ctrl+Shift+Enter runs an app or command as administrator.
 
@@ -76,6 +135,8 @@ the Windows key opens the start menu in Windows. Pins are kept in
 
 ## Quick settings
 
+<img src="docs/quick-settings.png" width="315" alt="Quick settings with tiles and sliders">
+
 The gear in the right dock opens quick settings, laid out like the ones in Windows.
 The arrow on a tile or slider opens more:
 
@@ -88,15 +149,12 @@ The arrow on a tile or slider opens more:
 There are also tiles for aeroplane mode, night light, dark mode, the microphone, the mobile
 hotspot, projecting, casting and live captions.
 
-Some things rely on parts of Windows that Microsoft doesn't document, and could stop
-working after an update: switching night light and do not disturb, choosing the sound
-output, showing a window at full size from its preview, and the pictures and links of
-notifications.
-
 **Dock settings** at the bottom has the app's own: the full-width bar, the start menu,
 starting at login, the shortcut, how easily the dock opens and how dark the glass is.
 
 ## Notifications and calendar
+
+<img src="docs/notifications.png" width="315" alt="Notifications above a calendar">
 
 The clock opens your notifications, grouped by app, with a calendar under them that can be
 folded away. Clicking a notification goes to what it's about, if it says where that is,
@@ -110,6 +168,8 @@ shown when they're stored on this PC, never fetched from the internet.
 
 ## Widgets panel
 
+![The widgets panel](docs/widgets.png)
+
 The grid button in the left dock opens the widgets panel, and the weather opens the
 forecast. **Add widget** has ready-made ones, and lets you make your own with a form or
 in HTML, CSS and JavaScript.
@@ -120,6 +180,8 @@ With the keyboard, use the arrow keys, Enter and Delete.
 - The timer opens a small round window that stays on top and can be dragged anywhere. It
   counts a Pomodoro cycle (focus, breaks, and a longer break every fourth round) or a
   plain time, and carries on when the panel is closed.
+
+  <img src="docs/timer.png" width="130" alt="The round floating timer">
 - Widgets written in code run in a sandbox. They can use the internet, but can't reach
   files, programs or other widgets. `widget.save(value)` and `widget.load()` remember
   one value per widget.
@@ -128,8 +190,58 @@ With the keyboard, use the arrow keys, Enter and Delete.
 - Everything is stored in `%APPDATA%\TaskbarApp\widgets.json`.
 - The panel needs WebView2, which comes with Windows 11.
 
-## Weather and privacy
+## Privacy
 
-The weather comes from [Open-Meteo](https://open-meteo.com). Every 30 minutes the app
-asks Windows for this PC's location, rounds it to about 10 km and sends it there. To
-stop that, turn off location access for desktop apps in Windows' privacy settings.
+There are no accounts, and nothing is collected. The app itself only goes online for:
+
+- **The weather**, from [Open-Meteo](https://open-meteo.com). Every 30 minutes the app asks
+  Windows for this PC's location, rounds it to about 10 km and sends it there. To stop that,
+  turn off location access for desktop apps in Windows' privacy settings.
+- **Your own widgets**, if they fetch something.
+
+Searching the web from the Start menu opens your browser, and only when you choose it.
+
+## Known limits
+
+- While an app that runs as administrator has focus, holding or tapping the Windows key may do
+  what it does in Windows, because Windows hides the keys from other programs then.
+- Some things rely on parts of Windows that Microsoft doesn't document, and could stop working
+  after an update: switching night light and do not disturb, choosing the sound output,
+  showing a window at full size from its preview, and the pictures and links of notifications.
+- Many programs made with Electron don't say what a notification is about, so clicking one
+  here only opens the app.
+- The docks and the Start menu can't be read by screen readers yet.
+- The text is only in English.
+
+## How it works
+
+One `.exe` runs as a few processes, so that nothing heavy stays in memory:
+
+| Process | What it does |
+|---|---|
+| Main | The docks, previews, tray and Start menu |
+| `--watchdog` | Brings the Windows taskbar back if the main one stops unexpectedly |
+| `--panel` | Quick settings, notifications or widgets, in WebView2. Ends when the panel closes |
+| `--timer` | A floating timer |
+
+| Code | What's in it |
+|---|---|
+| `src/bar.rs`, `dock.rs`, `layout.rs`, `render.rs` | The docks: input, animation, layout and drawing |
+| `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
+| `src/start/` | The Start menu: search, calculator, and the hook for the Windows key |
+| `src/quick/` | What's behind quick settings and notifications |
+| `src/panel.rs`, `src/pages/` | The WebView2 window and its pages, in plain HTML, CSS and JavaScript |
+| `src/preview.rs`, `peek.rs` | Live window previews |
+| `src/tray.rs`, `taskbar.rs`, `watchdog.rs` | Taking over from the Windows taskbar, and giving it back |
+
+## Development
+
+```powershell
+cargo test      # some tests need a real desktop, and only run with -- --ignored
+cargo clippy
+```
+
+Exit the running app before a release build, because Windows doesn't let its `.exe` be
+replaced while it runs.
+
+Built with [T3 Code](https://t3.codes) and Claude.
