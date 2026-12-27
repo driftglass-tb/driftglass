@@ -21,6 +21,8 @@ const AIM_SPEED: PCWSTR = w!("AimSpeed");
 const GLASS_TINT: PCWSTR = w!("GlassTint");
 const HOTKEY: PCWSTR = w!("Hotkey");
 const RADIOS_BEFORE: PCWSTR = w!("RadiosBeforeAirplane");
+const CALENDAR_FOLDED: PCWSTR = w!("CalendarFolded");
+const WINDOWS_START: PCWSTR = w!("WindowsStart");
 const TIMER_SILENT: PCWSTR = w!("TimerSilent");
 const NO_FULLSCREEN_TIME: PCWSTR = w!("HideTimeInFullscreen");
 /// Only present while we have changed the Windows taskbar's own setting.
@@ -97,6 +99,22 @@ pub fn radios_before_airplane() -> u32 {
 }
 pub fn save_radios_before_airplane(radios: u32) {
     write(RADIOS_BEFORE, radios);
+}
+
+/// Whether the calendar under the notifications is folded away.
+pub fn calendar_folded() -> bool {
+    read(CALENDAR_FOLDED) == Some(1)
+}
+pub fn save_calendar_folded(folded: bool) {
+    write(CALENDAR_FOLDED, folded as u32);
+}
+
+/// Whether the Windows key opens our start menu instead of the one in Windows.
+pub fn own_start_menu() -> bool {
+    read(WINDOWS_START) != Some(1)
+}
+pub fn save_own_start_menu(on: bool) {
+    write(WINDOWS_START, !on as u32);
 }
 
 pub fn timer_sound() -> bool {

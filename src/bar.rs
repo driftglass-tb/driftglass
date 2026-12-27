@@ -15,7 +15,7 @@ use crate::tray::{self, Click};
 use crate::tray_panel::{PanelIcon, TrayPanel};
 use crate::weather::Weather;
 use crate::widgets::Widgets;
-use crate::{AnyResult, app_windows, panel, taskbar};
+use crate::{AnyResult, app_windows, panel, start, taskbar};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -61,7 +61,7 @@ const PEEK_DELAY: Duration = Duration::from_millis(200);
 const HOLD_TIME: Duration = Duration::from_millis(350);
 /// A key that does nothing. Pressing it with the Windows key tells Windows that this
 /// wasn't just a tap, so that letting go doesn't open Start.
-const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+pub const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 const TICK_TIMER: usize = 1;
 // 2 is `dock::FRAME_TIMER`.
@@ -471,6 +471,7 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 fn switch_taskbar() {
     let to_windows = !USING_WINDOWS_TASKBAR.get();
     USING_WINDOWS_TASKBAR.set(to_windows);
+    start::set_enabled(!to_windows && settings::own_start_menu());
     if to_windows {
         let _ = unsafe { EndMenu() };
         with_bar(|bar| {
@@ -943,10 +944,15 @@ impl Bar {
             // Anywhere along the bottom, to get from one dock to another.
             let over_preview = self.preview.contains(cursor) || self.tray.open;
             let along_bottom = self.win_held
+                || start::is_open()
                 || over_preview
                 || at.x.abs() <= monitor.width() / 2.0 && below(dock_height(&Layout::clock_dock()));
             self.docks.iter_mut().for_each(|dock| dock.update(along_bottom));
             return;
+        }
+
+        if start::is_open() && !self.pinned && !self.fullscreen {
+            return self.open_all(Duration::ZERO); // like the taskbar in Windows
         }
 
         let main = self.dock_layout(monitor);
@@ -1055,6 +1061,7 @@ impl Bar {
             self.style = style;
             self.docks.iter_mut().for_each(Dock::reset);
         }
+        start::set_enabled(settings::own_start_menu() && !USING_WINDOWS_TASKBAR.get());
         self.fullscreen_time = settings::fullscreen_time();
         self.glass_tint = settings::glass_tint();
         self.aim.min_speed = settings::aim_speed() as f32;
@@ -1286,10 +1293,11 @@ impl Bar {
             return; // pressed on one item, released on another
         }
         match item {
+            Some(Item::Start) if settings::own_start_menu() => start::toggle(),
             Some(Item::Start) => press_win(None),
             Some(Item::Tray) => self.toggle_tray(),
             Some(Item::QuickSettings) => panel::toggle("quick"),
-            Some(Item::Clock) => press_win(Some(VK_N)),
+            Some(Item::Clock) => panel::toggle("notifications"),
             Some(Item::Cpu | Item::Memory) => open(w!("taskmgr.exe")),
             Some(Item::Weather) if self.widgets.weather == Weather::NoLocation => {
                 open(w!("ms-settings:privacy-location"))

@@ -1,16 +1,21 @@
 //! Gets a window's icon: from the window, its Store app, or its .exe.
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, E_OUTOFMEMORY, HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize, STREAM_SEEK_CUR, STREAM_SEEK_SET,
+};
+use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 pub struct IconLoader(IWICImagingFactory);
 
@@ -30,6 +35,30 @@ impl IconLoader {
         image
     }
 
+    fn encode(&self, bitmap: HBITMAP) -> Result<Vec<u8>> {
+        unsafe {
+            let (no_palette, alpha) = (HPALETTE::default(), WICBitmapUsePremultipliedAlpha);
+            let image = self.0.CreateBitmapFromHBITMAP(bitmap, no_palette, alpha)?;
+            let stream = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
+            let encoder = self.0.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame = None;
+            encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.ok_or(E_OUTOFMEMORY)?;
+            frame.Initialize(None)?;
+            frame.WriteSource(&image, std::ptr::null())?;
+            frame.Commit()?;
+            encoder.Commit()?;
+
+            let mut length = 0;
+            stream.Seek(0, STREAM_SEEK_CUR, Some(&mut length))?;
+            stream.Seek(0, STREAM_SEEK_SET, None)?;
+            let mut bytes = vec![0; length as usize];
+            stream.Read(bytes.as_mut_ptr().cast(), length as u32, None).ok()?;
+            Ok(bytes)
+        }
+    }
+
     pub fn convert(&self, icon: HICON) -> Result<IWICBitmapSource> {
         unsafe {
             let bitmap = self.0.CreateBitmapFromHICON(icon)?;
@@ -37,6 +66,45 @@ impl IconLoader {
             WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bitmap)
         }
     }
+}
+
+/// An app's icon as the contents of an image file. Can take a moment.
+pub fn picture_of_app(id: &str) -> Option<Vec<u8>> {
+    let id = id.to_string();
+    // The shell only finds the icons of ordinary programs from this kind of thread.
+    let from_shell = |id: String| unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let png = start_menu_picture(&id).ok();
+        CoUninitialize();
+        png.or_else(|| std::fs::read(registered_picture(&id)?).ok())
+    };
+    std::thread::spawn(move || from_shell(id)).join().ok()?
+}
+
+/// As a PNG file, for any app that's in the Start menu.
+fn start_menu_picture(id: &str) -> Result<Vec<u8>> {
+    let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+    unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None)?;
+        let bitmap = item.GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_ICONONLY)?;
+        let png = IconLoader::new().and_then(|loader| loader.encode(bitmap));
+        let _ = DeleteObject(bitmap.into());
+        png
+    }
+}
+
+/// The picture that an app registered for its notifications.
+fn registered_picture(id: &str) -> Option<String> {
+    let key = HSTRING::from(format!("AppUserModelId\\{id}"));
+    let mut path = [0u16; 1024];
+    let mut size = size_of_val(&path) as u32;
+    let into = Some(path.as_mut_ptr().cast());
+    let name = w!("IconUri");
+    unsafe { RegGetValueW(HKEY_CLASSES_ROOT, &key, name, RRF_RT_REG_SZ, None, into, Some(&mut size)) }
+        .ok()
+        .ok()?;
+    let end = path.iter().position(|&c| c == 0)?;
+    Some(String::from_utf16_lossy(&path[..end]))
 }
 
 fn from_window(hwnd: HWND) -> Option<HICON> {
@@ -69,6 +137,11 @@ fn from_window(hwnd: HWND) -> Option<HICON> {
 pub fn app_of(hwnd: HWND) -> String {
     let id = app_id(hwnd).or_else(|| program(hwnd));
     id.map_or_else(|| format!("{hwnd:?}"), |id| id.to_lowercase())
+}
+
+/// What the shell calls the app of a window, and the app's id if it has one.
+pub fn shell_names(hwnd: HWND) -> (Option<String>, Option<String>) {
+    (program(hwnd), app_id(hwnd))
 }
 
 /// Store apps always have one, others can.

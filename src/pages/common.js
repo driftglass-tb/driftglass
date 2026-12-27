@@ -56,3 +56,30 @@ const clock = s => (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + two(Math.floo
 /** Runs `tick` now and every `ms`, until the returned function is called. */
 function every(ms, tick) { tick(); const t = setInterval(tick, ms); return () => clearInterval(t); }
 
+/** A month at a time. The wide size has two weeks, the small one just today. Returns a function that stops it. */
+function showCalendar(body, size, locale) {
+  const first = new Intl.Locale(locale).getWeekInfo?.().firstDay ?? 1;
+  let offset = 0;
+  const draw = () => {
+    const today = new Date(), month = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+    const start = new Date(month); start.setDate(1 - (month.getDay() - first + 7) % 7);
+    if (size === 'small') {
+      return body.replaceChildren(h('div', { class: 'gap' }), h('span', { style: 'color:var(--accent);font-weight:600' }, today.toLocaleDateString(locale, { weekday: 'long' })),
+        h('span', { class: 'huge' }, String(today.getDate())), h('span', { class: 'dim' }, today.toLocaleDateString(locale, { month: 'long', year: 'numeric' })), h('div', { class: 'gap' }));
+    }
+    // The wide size only has room for this week and the next.
+    const isWide = size === 'wide';
+    if (isWide) start.setTime(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (today.getDay() - first + 7) % 7).getTime());
+    const days = Array.from({ length: isWide ? 14 : 42 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
+    body.replaceChildren(
+      h('div', { class: 'row' }, h('h2', { class: 'gap' }, month.toLocaleDateString(locale, { month: 'long', year: 'numeric' })),
+        offset !== 0 && h('button', { class: 'plain dim', onclick: () => { offset = 0; draw(); } }, 'Today'),
+        !isWide && h('button', { class: 'plain', title: 'Previous month', onclick: () => { offset--; draw(); } }, '‹'),
+        !isWide && h('button', { class: 'plain', title: 'Next month', onclick: () => { offset++; draw(); } }, '›')),
+      h('div', { class: 'month' },
+        days.slice(0, 7).map(d => h('span', { class: 'dim' }, d.toLocaleDateString(locale, { weekday: 'narrow' }))),
+        days.map(d => h('span', { class: d.toDateString() === today.toDateString() ? 'today' : !isWide && d.getMonth() !== month.getMonth() ? 'other' : '' }, String(d.getDate())))));
+  };
+  // Redrawn now and then, so that "today" moves on at midnight.
+  return every(60e3, () => { if (!body.contains(document.activeElement)) draw(); });
+}

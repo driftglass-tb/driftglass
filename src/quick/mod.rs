@@ -2,8 +2,13 @@
 //!
 //! What's read is returned as JSON.
 
+mod activate;
 mod bluetooth;
 mod night_light;
+mod notifications;
+mod quiet;
+mod snooze;
+mod stored;
 mod wifi;
 
 use crate::panel::{Notifier, quote};
@@ -20,7 +25,7 @@ use windows::Networking::NetworkOperators::{
     NetworkOperatorTetheringManager, TetheringOperationStatus, TetheringOperationalState,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
-use windows::Storage::Streams::{Buffer, InputStreamOptions};
+use windows::Storage::Streams::{Buffer, IRandomAccessStreamReference, InputStreamOptions};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, LPARAM, RECT, S_OK};
@@ -109,6 +114,33 @@ pub fn request(call: &str, message: &JsonObject, notifier: Notifier) -> Option<B
         "forget" => {
             let profile = text("profile");
             Box::new(move || wifi::forget(&profile))
+        }
+        "notifications" => Box::new(notifications::list),
+        "appLogo" => {
+            let app = text("app");
+            Box::new(move || notifications::logo(&app))
+        }
+        "dismiss" => {
+            let ids: Vec<u32> = text("ids").split(',').filter_map(|id| id.parse().ok()).collect();
+            Box::new(move || notifications::dismiss(&ids))
+        }
+        "notificationPicture" => {
+            let (id, is_logo) = (number("notification") as u32, text("which") == "logo");
+            Box::new(move || notifications::picture(id, is_logo))
+        }
+        "snooze" => {
+            let (id, until) = (number("notification") as u32, number("until") as i64);
+            Box::new(move || notifications::snooze(id, until))
+        }
+        "snoozed" => Box::new(snooze::waiting),
+        "wake" => {
+            let id = text("snoozed");
+            Box::new(move || snooze::wake(&id))
+        }
+        "dismissAll" => Box::new(notifications::dismiss_all),
+        "openNotification" => {
+            let id = number("notification") as u32;
+            Box::new(move || notifications::open(id))
         }
         "bluetooth" => Box::new(bluetooth::paired),
         "nearby" => Box::new(bluetooth::nearby),
@@ -312,20 +344,24 @@ fn playing() -> Reply {
 
 /// The album art or video picture as a `data:` address, or `null`.
 fn artwork() -> Reply {
-    const LARGEST: u32 = 4 << 20;
     with_com(|| {
         let session = MediaSessions::RequestAsync()?.join()?.GetCurrentSession()?;
-        let picture = session.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?;
-        let stream = picture.OpenReadAsync()?.join()?;
-        let size = u32::try_from(stream.Size()?).unwrap_or(u32::MAX);
-        if size == 0 || size > LARGEST {
-            return done();
-        }
-        let buffer = Buffer::Create(size)?;
-        let bytes = stream.ReadAsync(&buffer, size, InputStreamOptions::None)?.join()?;
-        let text = CryptographicBuffer::EncodeToBase64String(&bytes)?;
-        Ok(quote(&format!("data:{};base64,{text}", stream.ContentType()?)))
+        data_address(&session.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?)
     })
+}
+
+/// A picture in a form that the page can show, or `null` if there's nothing in it.
+fn data_address(picture: &impl Interface) -> Result<String> {
+    const LARGEST: u32 = 4 << 20;
+    let stream = picture.cast::<IRandomAccessStreamReference>()?.OpenReadAsync()?.join()?;
+    let size = u32::try_from(stream.Size()?).unwrap_or(u32::MAX);
+    if size == 0 || size > LARGEST {
+        return done();
+    }
+    let buffer = Buffer::Create(size)?;
+    let bytes = stream.ReadAsync(&buffer, size, InputStreamOptions::None)?.join()?;
+    let text = CryptographicBuffer::EncodeToBase64String(&bytes)?;
+    Ok(quote(&format!("data:{};base64,{text}", stream.ContentType()?)))
 }
 
 fn control_media(command: &str) -> Reply {
@@ -377,6 +413,9 @@ fn tiles() -> Reply {
         if has_radio {
             parts.push(format!("\"airplane\":{}", !any_on));
         }
+        if let Ok(on) = quiet::is_on() {
+            parts.push(format!("\"quiet\":{on}"));
+        }
         if let Some(on) = night_light::state() {
             parts.push(format!("\"night\":{on}"));
         }
@@ -402,6 +441,10 @@ fn set_tile(name: &str, on: bool) -> Reply {
     match name {
         "wifi" | "bluetooth" => set_radios(|kind| radio_name(kind) == Some(name), on),
         "airplane" => airplane_mode(on),
+        "quiet" => with_com(|| {
+            quiet::set(on)?;
+            done()
+        }),
         "hotspot" => with_com(|| {
             let hotspot = hotspot()?;
             let result = if on { hotspot.StartTetheringAsync()? } else { hotspot.StopTetheringAsync()? };

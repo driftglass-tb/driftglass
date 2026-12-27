@@ -19,6 +19,7 @@ mod preview;
 mod quick;
 mod render;
 mod settings;
+mod start;
 mod surface;
 mod taskbar;
 mod timer;
@@ -91,6 +92,7 @@ fn run() -> AnyResult<()> {
 
     tray::start();
     weather::start();
+    start::start();
     bar::run(hwnd);
     Ok(())
 }

@@ -37,6 +37,43 @@ it off in the dock settings.
 
 If the Windows taskbar is ever left hidden, run `taskbar-app.exe --restore`.
 
+## Start menu
+
+Tapping the Windows key, or clicking the first button on the dock, opens our own start
+menu. Holding the key still brings out the docks, and shortcuts such as Win+E work as
+usual. **Ctrl+Esc** opens the start menu in Windows, and the dock settings can give the
+Windows key back to it.
+
+Just start typing to find apps, files (by name, from Windows' search index and the
+recently opened ones), pages in Windows' settings, and to shut down, restart, sleep, lock
+or sign out. It also does sums (`12*7.5`, `20% of 60`, `sqrt(144)`) and converts units
+(`5 miles in km`, `72f to c`); Enter copies the answer. Searching the web is always the last
+result, and nothing is sent anywhere before that's chosen.
+
+Start with one of these to look for one kind of thing. They're the same as in PowerToys
+Run, and on their own they list everything of that kind:
+
+| | |
+|---|---|
+| `>` | Run a command: in the Command Prompt, in PowerShell, or like Win+R |
+| `.` | Apps |
+| `?` | Files and folders |
+| `$` | Windows' settings |
+| `<` | Open windows |
+| `=` | Sums and conversions |
+| `??` | The web |
+
+Ctrl+Shift+Enter runs an app or command as administrator.
+
+- Before typing, it shows pinned apps, those that are used most, and recent files.
+- **Right-click** an app to pin it or run it as administrator, or a file to show its folder.
+- Arrow keys, Tab and Page Up/Down move around. Escape clears the text, then closes.
+- Restarting, shutting down and signing out have to be chosen twice.
+
+While an app that runs as administrator has focus, Windows doesn't let us see the keys, so
+the Windows key opens the start menu in Windows. Pins are kept in
+`%APPDATA%\TaskbarApp\start.txt`.
+
 ## Quick settings
 
 The gear in the right dock opens quick settings, laid out like the ones in Windows.
@@ -52,11 +89,24 @@ There are also tiles for aeroplane mode, night light, dark mode, the microphone,
 hotspot, projecting, casting and live captions.
 
 Some things rely on parts of Windows that Microsoft doesn't document, and could stop
-working after an update: switching night light, choosing the sound output, and showing a
-window at full size from its preview.
+working after an update: switching night light and do not disturb, choosing the sound
+output, showing a window at full size from its preview, and the pictures and links of
+notifications.
 
-**Dock settings** at the bottom has the app's own: the full-width bar, starting at login,
-the shortcut, how easily the dock opens and how dark the glass is.
+**Dock settings** at the bottom has the app's own: the full-width bar, the start menu,
+starting at login, the shortcut, how easily the dock opens and how dark the glass is.
+
+## Notifications and calendar
+
+The clock opens your notifications, grouped by app, with a calendar under them that can be
+folded away. Clicking a notification goes to what it's about, if it says where that is,
+and otherwise just opens its app. Many programs made with Electron, such as Vesktop, don't
+say. For those, only a click on the pop-up itself goes to the right place. The buttons in
+notifications can't be pressed from here either.
+
+The clock on a notification snoozes it. Windows then shows it again at that time, even
+when this app isn't running. The bell switches Windows' do not disturb. Pictures are only
+shown when they're stored on this PC, never fetched from the internet.
 
 ## Widgets panel
 

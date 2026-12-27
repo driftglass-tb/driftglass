@@ -32,7 +32,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_K, VK_L, VK_LWIN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_K, VK_L, VK_LWIN, VK_N};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -65,7 +65,7 @@ static QUICK: Kind = Kind {
     title: w!("Quick settings"),
     mutex: w!("Local\\TaskbarAppSettings"),
     page: include_str!("pages/quick.html"),
-    views: &["quick", "dock-settings"],
+    views: &["quick", "dock-settings", "notifications"],
     width: 364.0,
     height: 470.0, // the page then asks for what it needs
     on_right: true,
@@ -546,6 +546,7 @@ fn press(keys: &str) -> Result<String, String> {
     match keys {
         "cast" => press_keys(&[VK_LWIN, VK_K]),
         "captions" => press_keys(&[VK_LWIN, VK_CONTROL, VK_L]),
+        "notifications" => press_keys(&[VK_LWIN, VK_N]),
         _ => return Err("Unknown shortcut.".into()),
     }
     Ok("null".into())
@@ -593,15 +594,17 @@ pub fn quote(text: &str) -> String {
 /// The app's own settings, for the settings window.
 fn options() -> String {
     format!(
-        "{{\"fullWidth\":{},\"login\":{},\"fullscreenTime\":{},\"timerSound\":{},\
-         \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"hotkey\":{}}}",
+        "{{\"fullWidth\":{},\"login\":{},\"fullscreenTime\":{},\"timerSound\":{},\"startMenu\":{},\
+         \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"calendarFolded\":{},\"hotkey\":{}}}",
         settings::load_style() == Style::Bar,
         autostart::is_enabled(),
         settings::fullscreen_time(),
         settings::timer_sound(),
+        settings::own_start_menu(),
         settings::aim_speed(),
         settings::glass_tint(),
         has_glass(),
+        settings::calendar_folded(),
         quote(&Hotkey::load().to_string()),
     )
 }
@@ -616,7 +619,9 @@ fn set_option(name: &str, value: f64) -> Result<(), String> {
             }
         }
         "fullscreenTime" => settings::save_fullscreen_time(on),
+        "startMenu" => settings::save_own_start_menu(on),
         "timerSound" => settings::save_timer_sound(on),
+        "calendarFolded" => settings::save_calendar_folded(on),
         "aimSpeed" => settings::save_aim_speed(value as u32),
         "glassTint" => settings::save_glass_tint(value as u32),
         _ => return Err("Unknown setting.".into()),
@@ -669,6 +674,7 @@ fn open(target: &str) -> Result<String, String> {
         "display-settings" => "ms-settings:display",
         "captions-settings" => "ms-settings:easeofaccess-closedcaptioning",
         "location-privacy" => "ms-settings:privacy-location",
+        "notification-settings" => "ms-settings:notifications",
         "night-light" => "ms-settings:nightlight",
         "sound-settings" => "ms-settings:sound",
         "windows-settings" => "ms-settings:",

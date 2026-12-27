@@ -86,7 +86,7 @@ mod tests {
         0x43, 0x42, 1, 0, 0x0A, 2, 1, 0, 0x2A, 6, 0x80, 0xFE, 0xF5, 0xCF, 6, 0x2A, 0x2B, 0x0E, 5,
         0x43, 0x42, 1, 0, 0, 0, 0, 0,
     ];
-    const TIME: u64 = 0x80 & 0x7F | (0x7E << 7) | (0x75 << 14) | (0x4F << 21) | (6 << 28);
+    const TIME: u64 = (0x7E << 7) | (0x75 << 14) | (0x4F << 21) | (6 << 28);
 
     #[test]
     fn turns_on_and_back_off_without_changing_anything_else() {
