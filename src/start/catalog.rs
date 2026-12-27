@@ -116,7 +116,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     if !extensions::all().iter().any(|extension| extension.id == id) {
         return Err("That extension is gone.".into());
     }
-    extensions::set_enabled_in(&folder, id, false)?;
+    extensions::forget_in(&folder, id)?;
     // It takes a list that ends with an empty one.
     let path: Vec<u16> = folder.join(id).to_string_lossy().encode_utf16().chain([0, 0]).collect();
     let mut job = SHFILEOPSTRUCTW {

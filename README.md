@@ -129,7 +129,7 @@ Run, and on their own they list everything of that kind:
 | `$` | Windows' settings |
 | `<` | Open windows |
 | `=` | Sums and conversions |
-| `??` | The web |
+| `??` | The web. Extensions can add to this, such as a summary |
 
 ![Running a command, and converting miles to kilometres](docs/search.png)
 
