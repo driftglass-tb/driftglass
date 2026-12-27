@@ -2,6 +2,7 @@
 
 use crate::glass::Glass;
 use crate::layout::Item;
+use crate::peek;
 use crate::surface::Surface;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -35,6 +36,7 @@ pub struct Dock {
 
 impl Dock {
     pub fn new(hwnd: HWND, glass: Option<Glass>) -> Self {
+        peek::exempt(hwnd);
         Self {
             hwnd,
             surface: None,

@@ -3,13 +3,16 @@
 use crate::bar::Task;
 use crate::canvas::*;
 use crate::layout::{Item, Kind, Layout, Rect};
+use crate::preview::{self, Preview};
 use crate::surface::Surface;
+use crate::tray_panel::TrayPanel;
 use crate::weather::Weather;
 use crate::widgets::Widgets;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::core::{Result, w};
 
 // Colours as (grey level, opacity); see `grey`.
@@ -17,6 +20,9 @@ const BACKGROUND: D2D1_COLOR_F = grey(0.11, 1.0);
 // Opaque, because the two parts overlap; `bar` makes the whole window see-through.
 const HINT_BACKGROUND: D2D1_COLOR_F = grey(0.08, 1.0);
 const HINT_BORDER: D2D1_COLOR_F = grey(0.38, 1.0);
+/// Windows' own colour for a close button.
+const CLOSE: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.77, g: 0.17, b: 0.11, a: 1.0 };
+const DIM: D2D1_COLOR_F = grey(1.0, 0.6);
 const HOVER: D2D1_COLOR_F = grey(1.0, 0.08);
 const ACTIVE: D2D1_COLOR_F = grey(1.0, 0.14);
 
@@ -39,8 +45,11 @@ pub struct View<'a> {
     pub time: &'a str,
     pub date: &'a str,
     pub widgets: &'a Widgets,
-    /// There's frosted glass behind the dock.
-    pub glass: bool,
+    pub accent: D2D1_COLOR_F,
+    /// A preview is showing, so the hovered window's name is there already.
+    pub previewing: bool,
+    /// How dark to make the frosted glass behind the dock, if there is any.
+    pub glass: Option<u32>,
 }
 
 pub struct Renderer {
@@ -50,6 +59,8 @@ pub struct Renderer {
     clock: IDWriteTextFormat,
     centered: IDWriteTextFormat,
     symbol: IDWriteTextFormat,
+    small_symbol: IDWriteTextFormat,
+    centered_title: IDWriteTextFormat,
     emoji: IDWriteTextFormat,
     target: Option<Target>,
 }
@@ -60,16 +71,21 @@ impl Renderer {
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = |font, size, align| text_format(&write, font, size, align);
             let title = format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let centered_title = format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                 ..Default::default()
             };
-            title.SetTrimming(&trimming, &write.CreateEllipsisTrimmingSign(&title)?)?;
+            for format in [&title, &centered_title] {
+                format.SetTrimming(&trimming, &write.CreateEllipsisTrimmingSign(format)?)?;
+            }
             Ok(Self {
                 factory: create_factory()?,
                 title,
+                centered_title,
                 clock: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 centered: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                small_symbol: format(w!("Segoe Fluent Icons"), 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 symbol: format(w!("Segoe Fluent Icons"), 16.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 emoji: format(w!("Segoe UI Emoji"), 20.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 target: None,
@@ -94,6 +110,90 @@ impl Renderer {
             self.try_draw(surface, dpi, tasks, view)?;
         }
         Ok(surface.as_ref().expect("drawn above"))
+    }
+
+    /// Draws the panel with the tray icons.
+    pub fn draw_tray(&mut self, panel: &mut TrayPanel, dpi: f32, glass: Option<u32>) -> Result<()> {
+        let pixels = |dips: f32| (dips * dpi / 96.0).round().max(1.0) as i32;
+        let (wide, high) = panel.size();
+        let (width, height) = (pixels(wide), pixels(high));
+        if !matches!(&panel.surface, Some(s) if s.width == width && s.height == height) {
+            panel.surface = Some(Surface::new(width, height)?);
+        }
+        if self.target.is_none() {
+            self.target = Some(Target::new(&self.factory)?);
+        }
+        let cells: Vec<Rect> = (0..panel.icons.len()).map(|index| panel.cell(index)).collect();
+        let (footer, hover) = (panel.footer(), panel.hover);
+        let TrayPanel { surface: Some(surface), icons, .. } = panel else { unreachable!() };
+        let Some(target) = &self.target else { unreachable!("created above") };
+        target.paint(surface, dpi, |target| {
+            let whole = rect(0.0, 0.0, wide, high);
+            target.fill(whole, DOCK_RADIUS, &glass.map_or(SOLID_TINT, glass_tint));
+            target.outline(whole, DOCK_RADIUS, &EDGE_LINE);
+            for (index, (icon, cell)) in icons.iter_mut().zip(&cells).enumerate() {
+                if hover == Some(index) {
+                    target.fill(inset(d2d(*cell), 2.0), 8.0, &HOVER);
+                }
+                let (x, y) = (cell.center_x(), cell.center_y());
+                let area = rect(x - 10.0, y - 10.0, x + 10.0, y + 10.0);
+                draw_image(target, &icon.image, &mut icon.bitmap, area);
+            }
+            // Many names have more than one line, such as a volume under the device.
+            let name = hover.and_then(|index| icons.get(index)).map_or("", |icon| &icon.icon.tip);
+            let name = name.lines().next().unwrap_or_default();
+            let text = if icons.is_empty() { "No tray icons" } else { name };
+            target.text(text, &self.centered_title, d2d(footer));
+        })
+    }
+
+    /// Draws the card of a preview. The pictures on it aren't ours to draw.
+    pub fn draw_preview(
+        &mut self,
+        preview: &mut Preview,
+        dpi: f32,
+        task: &mut Task,
+        glass: Option<u32>,
+    ) -> Result<()> {
+        let pixels = |dips: f32| (dips * dpi / 96.0).round().max(1.0) as i32;
+        let (wide, high) = preview.size;
+        let (width, height) = (pixels(wide), pixels(high));
+        if !matches!(&preview.surface, Some(s) if s.width == width && s.height == height) {
+            preview.surface = Some(Surface::new(width, height)?);
+        }
+        if self.target.is_none() {
+            self.target = Some(Target::new(&self.factory)?);
+        }
+        let (Some(surface), Some(target)) = (&preview.surface, &self.target) else {
+            unreachable!("both created above");
+        };
+        target.paint(surface, dpi, |target| {
+            let whole = rect(0.0, 0.0, wide, high);
+            target.fill(whole, preview::RADIUS, &glass.map_or(SOLID_TINT, glass_tint));
+            target.outline(whole, preview::RADIUS, &EDGE_LINE);
+
+            for (index, cell) in preview.cells.iter().enumerate() {
+                let is_hovered = preview.hover == Some(index);
+                if is_hovered && preview.cells.len() > 1 {
+                    target.fill(inset(d2d(cell.area), 4.0), preview::RADIUS - 4.0, &HOVER);
+                }
+                let (left, middle) = (cell.area.left, preview::HEADER / 2.0 + 1.0);
+                draw_icon(target, task, rect(left + 12.0, middle - 8.0, left + 28.0, middle + 8.0));
+                let close = cell.close_button();
+                let title = task.windows.iter().find(|window| window.hwnd == cell.window);
+                let title = title.map_or("", |window| &window.title);
+                let area = rect(left + 36.0, 0.0, close.left - 4.0, 2.0 * middle);
+                target.text(title, &self.title, area);
+                if is_hovered && preview.over_close {
+                    target.fill(d2d(close), 6.0, &CLOSE);
+                }
+                target.text("\u{E8BB}", &self.small_symbol, d2d(close));
+                if !cell.has_picture() {
+                    let (x, y) = (cell.area.center_x(), (preview::HEADER + high) / 2.0 - 6.0);
+                    draw_icon(target, task, rect(x - 24.0, y - 24.0, x + 24.0, y + 24.0));
+                }
+            }
+        })
     }
 
     fn try_draw(
@@ -122,8 +222,8 @@ impl Renderer {
             match layout.kind {
                 Kind::Bar => target.fill(panel, 0.0, &BACKGROUND),
                 Kind::Dock => {
-                    let color = if view.glass { &GLASS_TINT } else { &SOLID_TINT };
-                    target.fill(panel, DOCK_RADIUS, color);
+                    let color = view.glass.map_or(SOLID_TINT, glass_tint);
+                    target.fill(panel, DOCK_RADIUS, &color);
                     target.outline(panel, DOCK_RADIUS, &EDGE_LINE);
                 }
                 Kind::Hint { bump } => {
@@ -142,7 +242,8 @@ impl Renderer {
             }
             for &(item, rect) in &layout.items {
                 self.draw_item(target, item, rect, tasks, view);
-                if layout.kind == Kind::Dock && view.hover == Some(item) {
+                let has_preview = view.previewing && matches!(item, Item::Task(_));
+                if layout.kind == Kind::Dock && view.hover == Some(item) && !has_preview {
                     self.draw_label(target, item, rect, tasks, view);
                 }
             }
@@ -152,7 +253,7 @@ impl Renderer {
     fn draw_item(&self, target: &Target, item: Item, cell: Rect, tasks: &mut [Task], view: &View) {
         let (center, middle) = (cell.center_x(), cell.center_y());
         let button = rect(cell.left + 2.0, cell.top + 4.0, cell.right - 2.0, cell.bottom - 4.0);
-        let is_active = matches!(item, Item::Task(i) if tasks[i].hwnd == view.active);
+        let is_active = matches!(item, Item::Task(i) if tasks[i].has(view.active));
         let radius = if view.layout.kind == Kind::Dock { 10.0 } else { 4.0 };
         if is_active {
             target.fill(button, radius, &ACTIVE);
@@ -165,10 +266,11 @@ impl Renderer {
             Item::Start => {
                 for x in [center - 9.0, center + 0.5] {
                     for y in [middle - 9.0, middle + 0.5] {
-                        target.fill(rect(x, y, x + 8.5, y + 8.5), 1.0, &ACCENT);
+                        target.fill(rect(x, y, x + 8.5, y + 8.5), 1.0, &view.accent);
                     }
                 }
             }
+            Item::Tray => target.text("\u{E70E}", &self.small_symbol, button),
             Item::QuickSettings => target.text("\u{E713}", &self.symbol, button),
             Item::Clock => {
                 let right = cell.right - 10.0;
@@ -176,8 +278,8 @@ impl Renderer {
                 target.text(view.date, &self.clock, rect(cell.left, middle, right, middle + 17.0));
             }
             Item::Widgets => target.text("\u{ECA5}", &self.symbol, button),
-            Item::Cpu => self.draw_meter(target, "CPU", view.widgets.cpu, cell),
-            Item::Memory => self.draw_meter(target, "RAM", view.widgets.memory, cell),
+            Item::Cpu => self.draw_meter(target, "CPU", view.widgets.cpu, cell, &view.accent),
+            Item::Memory => self.draw_meter(target, "RAM", view.widgets.memory, cell, &view.accent),
             Item::Weather => {
                 let (icon, top, bottom) = match &view.widgets.weather {
                     Weather::Now { temperature, icon, summary } => (*icon, &**temperature, *summary),
@@ -205,19 +307,39 @@ impl Renderer {
                 draw_icon(target, task, icon);
                 if show_title {
                     let area = rect(icon.right + 8.0, button.top, cell.right - 10.0, button.bottom);
-                    target.text(&task.title, &self.title, area);
+                    target.text(task.title(), &self.title, area);
                 }
                 if is_active {
                     let half = 8f32.min(cell.width() / 4.0);
                     let bottom = button.bottom;
                     let line = rect(center - half, bottom - 3.0, center + half, bottom);
-                    target.fill(line, 1.5, &ACCENT);
+                    target.fill(line, 1.5, &view.accent);
+                }
+                // More than one window: a dot next to the line, or two without one.
+                if task.windows.len() > 1 {
+                    let bottom = button.bottom;
+                    let dot = |x: f32, color| {
+                        target.fill(rect(x - 1.5, bottom - 3.0, x + 1.5, bottom), 1.5, color);
+                    };
+                    if is_active {
+                        dot(center + 8f32.min(cell.width() / 4.0) + 4.0, &view.accent);
+                    } else {
+                        dot(center - 3.0, &DIM);
+                        dot(center + 3.0, &DIM);
+                    }
                 }
             }
         }
     }
 
-    fn draw_meter(&self, target: &Target, name: &str, value: f32, cell: Rect) {
+    fn draw_meter(
+        &self,
+        target: &Target,
+        name: &str,
+        value: f32,
+        cell: Rect,
+        accent: &D2D1_COLOR_F,
+    ) {
         let (left, right) = (cell.left + 10.0, cell.right - 10.0);
         let middle = cell.center_y();
         let text = rect(left, middle - 16.0, right, middle + 2.0);
@@ -228,7 +350,7 @@ impl Renderer {
         target.fill(rect(left, top, right, bottom), 2.0, &METER_TRACK);
         // Never narrower than its round ends.
         let filled = ((right - left) * value).max(4.0);
-        let color = if value >= BUSY { &WARNING } else { &ACCENT };
+        let color = if value >= BUSY { &WARNING } else { accent };
         target.fill(rect(left, top, left + filled, bottom), 2.0, color);
     }
 
@@ -237,6 +359,7 @@ impl Renderer {
         let layout = view.layout;
         let name = match item {
             Item::Start => "Start",
+            Item::Tray => "Tray icons",
             Item::QuickSettings => "Quick settings",
             Item::Clock => "Notifications",
             Item::Cpu => "Open Task Manager",
@@ -244,7 +367,7 @@ impl Renderer {
             Item::Weather if view.widgets.weather == Weather::NoLocation => "Open location settings",
             Item::Weather => "Weather forecast",
             Item::Widgets => "Widgets",
-            Item::Task(i) => &tasks[i].title,
+            Item::Task(i) => tasks[i].title(),
         };
         const PADDING: f32 = 12.0;
         let widest = layout.width - 2.0 * PADDING - 2.0;
@@ -271,14 +394,24 @@ impl Renderer {
 }
 
 fn draw_icon(target: &Target, task: &mut Task, area: D2D_RECT_F) {
+    draw_image(target, &task.icon, &mut task.bitmap, area);
+}
+
+/// `bitmap` keeps the image in the form that's needed for drawing.
+fn draw_image(
+    target: &Target,
+    image: &Option<IWICBitmapSource>,
+    bitmap: &mut Option<ID2D1Bitmap>,
+    area: D2D_RECT_F,
+) {
     unsafe {
-        if task.bitmap.is_none() {
-            let Some(image) = &task.icon else { return };
-            task.bitmap = target.render.CreateBitmapFromWicBitmap(image, None).ok();
+        if bitmap.is_none() {
+            let Some(image) = image else { return };
+            *bitmap = target.render.CreateBitmapFromWicBitmap(image, None).ok();
         }
-        if let Some(bitmap) = &task.bitmap {
+        if let Some(bitmap) = bitmap {
             let mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
-            target.render.DrawBitmap(bitmap, Some(&area), 1.0, mode, None);
+            target.render.DrawBitmap(&*bitmap, Some(&area), 1.0, mode, None);
         }
     }
 }

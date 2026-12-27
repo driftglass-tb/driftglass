@@ -1,7 +1,7 @@
 //! A second process that brings the Windows taskbar back when the app ends,
 //! including when it crashes or is killed.
 
-use crate::taskbar;
+use crate::{peek, taskbar};
 use std::process::Command;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::*;
@@ -29,6 +29,7 @@ pub fn run(pid: u32) {
         }
     }
     taskbar::show();
+    peek::stop(); // in case it ended in the middle of one
 }
 
 /// Starts a process as if Explorer had, so that it isn't part of our tree or job.

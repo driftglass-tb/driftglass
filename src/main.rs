@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod accent;
 mod aim;
 mod app_windows;
 mod autostart;
@@ -12,12 +13,17 @@ mod icons;
 mod layout;
 mod monitor;
 mod panel;
+mod peek;
 mod pomodoro;
+mod preview;
+mod quick;
 mod render;
 mod settings;
 mod surface;
 mod taskbar;
 mod timer;
+mod tray;
+mod tray_panel;
 mod watchdog;
 mod weather;
 mod widgets;
@@ -43,7 +49,7 @@ fn main() {
         // Manual rescue if the Windows taskbar is ever left hidden.
         ["--restore"] => taskbar::show(),
         ["--watchdog", pid] => watchdog::run(pid.parse().unwrap_or(0)),
-        // The widgets panel, opened by the dock.
+        // The widgets panel or the settings window, opened by the dock.
         ["--panel", view] => {
             if let Err(error) = panel::run(view) {
                 show_error(&error.to_string());
@@ -83,6 +89,7 @@ fn run() -> AnyResult<()> {
     // Nothing is hidden until this is running.
     watchdog::start()?;
 
+    tray::start();
     weather::start();
     bar::run(hwnd);
     Ok(())

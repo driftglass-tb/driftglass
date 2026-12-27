@@ -88,11 +88,19 @@ pub fn is_maximized(hwnd: HWND) -> bool {
 /// Focuses the window, or minimizes it if it's already focused.
 pub fn toggle(hwnd: HWND) {
     unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        } else if active() == hwnd {
+        if !IsIconic(hwnd).as_bool() && active() == hwnd {
             let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
             return;
+        }
+        activate(hwnd);
+    }
+}
+
+/// Focuses the window, bringing it back first if it's minimized.
+pub fn activate(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         // If a dialog is open, the dialog is what should get focus.
         let _ = SetForegroundWindow(GetLastActivePopup(hwnd));

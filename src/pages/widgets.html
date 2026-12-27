@@ -4,44 +4,10 @@
 <meta charset="utf-8">
 <title>Widgets</title>
 <style>
-  :root { color-scheme: dark; --bg: #1c1c1c; --card: #292929; --line: #ffffff1f; --soft: #ffffff14;
-          --text: #fff; --dim: #ffffffa6; --accent: #61ccff; --bad: #ff7359; }
-  /* Frosted glass behind the window, to match the docks. Cards are darker, for reading. */
-  .glass { --card: #0000003d; --dim: #ffffffc4; --line: #ffffff29; }
-  /* Without `contain`, the background would fill the window and ignore the round corners. */
-  .glass body { background: #1717179e; border: 1px solid #ffffff29; border-radius: 14px; contain: paint; }
-  .glass dialog { background: #1f1f1ff5; } .glass dialog::backdrop { border-radius: 14px; }
+/* common.css */
   .glass .preview, .glass .option { background: #292929; }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--text); font: 13px "Segoe UI", sans-serif;
-         display: flex; flex-direction: column; overflow: hidden; user-select: none; }
-  button, input, select, textarea { font: inherit; color: inherit; }
-  button { background: var(--soft); border: 1px solid transparent; border-radius: 6px; padding: 5px 11px; }
-  button:hover { background: #ffffff26; }
-  button.main { background: var(--accent); color: #06222f; font-weight: 600; }
-  button.main:hover { background: #8adaff; }
-  button.plain { background: none; padding: 4px 7px; }
-  button.plain:hover { background: var(--soft); }
-  button.danger { color: var(--bad); }
-  button:disabled { opacity: .4; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  input, select, textarea { background: #00000040; border: 1px solid var(--line); border-radius: 6px;
-         padding: 6px 8px; min-width: 0; user-select: text; }
-  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
-  ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: #ffffff30; border-radius: 5px;
-         border: 2px solid transparent; background-clip: content-box; }
-  header { display: flex; align-items: center; gap: 8px; padding: 14px 20px 10px; }
-  h1 { font-size: 18px; margin: 0; font-weight: 600; } h2 { font-size: 15px; margin: 0; }
-  .gap { flex: 1; } .dim { color: var(--dim); } .bad { color: var(--bad); }
-  .row { display: flex; align-items: center; gap: 8px; } .col { display: flex; flex-direction: column; gap: 8px; }
-  .scroll { overflow: auto; min-height: 0; } .fill { flex: 1; min-height: 0; min-width: 0; }
-  .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  main { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 20px; }
   .grid { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 168px; gap: 12px;
           grid-auto-flow: row dense; }
-  .card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-          padding: 11px 13px; display: flex; flex-direction: column; gap: 7px; overflow: hidden; min-width: 0; }
   .card.wide { grid-column: span 2; } .card.large { grid-column: span 2; grid-row: span 2; }
   .card.html { padding: 0; }
   .card > .top { display: flex; align-items: center; min-height: 22px; }
@@ -61,7 +27,7 @@
   .cover .corner:hover::after { border-color: var(--accent); opacity: 1; }
   .cover .size { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #222; padding: 5px 12px;
                  border-radius: 14px; opacity: 0; transition: opacity .12s; pointer-events: none; }
-  .resizing .cover .size { opacity: 1; } .resizing .cover { background: #61ccff26; box-shadow: inset 0 0 0 2px var(--accent); }
+  .resizing .cover .size { opacity: 1; } .resizing .cover { background: color-mix(in srgb, var(--accent), transparent 85%); box-shadow: inset 0 0 0 2px var(--accent); }
   .card.lifted { z-index: 5; box-shadow: 0 14px 34px #000000a0; cursor: grabbing; background: #2b2b2b; } .lifted .cover { cursor: grabbing; }
   .slot { position: absolute; border: 2px dashed var(--accent); border-radius: 12px; opacity: .7; pointer-events: none; }
   .more { display: none; border: 2px dashed #ffffff4d; border-radius: 12px; background: none; font-size: 13px; order: 99999; }
@@ -79,12 +45,12 @@
   .todo { display: flex; align-items: center; gap: 8px; padding: 3px 0; } .todo.done span { opacity: .5; text-decoration: line-through; }
   .todo button { visibility: hidden; } .todo:hover button, .todo button:focus-visible { visibility: visible; }
   .month { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; gap: 1px; flex: 1; align-items: center; }
-  .month span { padding: 3px 0; border-radius: 6px; } .month .today { background: var(--accent); color: #06222f; font-weight: 600; }
+  .month span { padding: 3px 0; border-radius: 6px; } .month .today { background: var(--accent); color: var(--on-accent); font-weight: 600; }
   .month .other { opacity: .3; }
   .meter { height: 5px; border-radius: 3px; background: var(--soft); overflow: hidden; } .meter i { display: block; height: 100%; background: var(--accent); }
   .t { --c: var(--accent); flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: space-between; min-height: 0; }
-  .t.pomodoro { --c: #ff7359; } .t.rest { --c: #6bd98c; }
-  .t button.go { background: var(--c); color: #1d1210; font-weight: 600; border-radius: 17px; height: 32px; width: 100%; }
+  .t { --on: var(--on-accent); } .t.pomodoro { --c: #ff7359; --on: #1d1210; } .t.rest { --c: #6bd98c; }
+  .t button.go { background: var(--c); color: var(--on); font-weight: 600; border-radius: 17px; height: 32px; width: 100%; }
   .t button.go:hover { filter: brightness(1.12); }
   .digits { display: flex; align-items: baseline; justify-content: center; font: 300 34px "Segoe UI", sans-serif; line-height: 1.15; }
   .digits input { font: inherit; width: 1.32em; padding: 0; text-align: center; background: none; border: 0; border-radius: 8px; }
@@ -100,18 +66,12 @@
   .round.go { width: 32px !important; font-weight: 400 !important; } .dots { display: flex; gap: 6px; } .dots i { width: 7px; height: 7px; border-radius: 50%; background: #ffffff30; } .dots i.on { background: var(--c); }
   canvas { width: 100%; flex: 1; min-height: 0; border-radius: 6px; background: #00000033; }
   .link { text-align: left; background: var(--soft); flex: none; }
-  dialog { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px;
-           width: 680px; max-width: 94vw; max-height: 92vh; } dialog[open] { display: flex; flex-direction: column; gap: 12px; }
-  dialog::backdrop { background: #000000a0; }
   .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
   .option { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
   .option > .icon { font-size: 22px; } label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
   label.field > * { color: var(--text); font-size: 13px; }
   .code { font: 12px/1.5 Consolas, monospace; resize: none; height: 330px; white-space: pre; tab-size: 2; }
   .preview { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; flex: none; }
-  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #444; border-radius: 8px;
-           padding: 8px 14px; opacity: 0; visibility: hidden; transition: opacity .15s; z-index: 9; display: flex; gap: 12px; align-items: center; }
-  #toast.on { opacity: 1; visibility: visible; }
 </style>
 </head>
 <body>
@@ -121,59 +81,7 @@
 <script>
 'use strict';
 
-// ---------------------------------------------------------------- helpers
-
-/** Builds an element. Text is always added as text, never as HTML. */
-function h(tag, props, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(props || {})) {
-    if (key === 'class') el.className = value;
-    else if (key === 'style') el.style.cssText = value;
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else if (key in el) el[key] = value;
-    else el.setAttribute(key, value);
-  }
-  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
-  return el;
-}
-const $ = id => document.getElementById(id);
-const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-
-const waiting = new Map();
-let lastCall = 0;
-function call(name, args) {
-  return new Promise((resolve, reject) => {
-    const id = ++lastCall;
-    waiting.set(id, { resolve, reject });
-    window.chrome.webview.postMessage({ ...args, id, call: name });
-  });
-}
-window.chrome.webview.addEventListener('message', ({ data }) => {
-  if (data.event === 'view') return show(data.view);
-  const promise = waiting.get(data.id);
-  waiting.delete(data.id);
-  if (promise) data.ok ? promise.resolve(data.value) : promise.reject(new Error(data.value));
-});
-
-let toastTimer;
-/** Shows a message, optionally with a button such as "Undo". */
-function toast(text, action, run) {
-  const hide = () => $('toast').classList.remove('on');
-  $('toast').replaceChildren(text, action ? h('button', { onclick: () => { hide(); run(); } }, action) : '');
-  $('toast').classList.add('on');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(hide, action ? 8000 : 2600);
-}
-const openApp = target => call('open', { target }).catch(e => toast(e.message));
-/** Small button that opens the matching Windows app. */
-const appButton = (name, target) =>
-  h('button', { class: 'plain dim', title: `Open ${name}`, onclick: () => openApp(target) }, `${name} ↗`);
-const two = n => String(n).padStart(2, '0');
-/** Seconds as 1:05:00 or 05:00. */
-const clock = s => (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + two(Math.floor(s / 60) % 60) + ':' + two(s % 60);
-/** Runs `tick` now and every `ms`, until the returned function is called. */
-function every(ms, tick) { tick(); const t = setInterval(tick, ms); return () => clearInterval(t); }
-
+/* common.js */
 // ---------------------------------------------------------------- saved state
 
 let state, locale = 'en-GB', view = 'widgets', editing = false;
@@ -373,8 +281,8 @@ const TYPES = {
           const scale = devicePixelRatio, W = canvas.width = canvas.clientWidth * scale, H = canvas.height = canvas.clientHeight * scale;
           const g = canvas.getContext('2d'), x = i => W - (data.length - 1 - i) * W / 59, y = v => H - v * (H - 4) - 2;
           g.beginPath(); data.forEach((v, i) => g.lineTo(x(i), y(v)));
-          g.strokeStyle = '#61ccff'; g.lineWidth = 1.5 * scale; g.stroke();
-          g.lineTo(W, H); g.lineTo(x(0), H); g.fillStyle = '#61ccff26'; g.fill();
+          const accent = accentColor(); g.strokeStyle = accent; g.lineWidth = 1.5 * scale; g.stroke();
+          g.lineTo(W, H); g.lineTo(x(0), H); g.globalAlpha = .15; g.fillStyle = accent; g.fill();
         };
         return [h('div', { class: 'col fill', style: 'gap:4px' }, h('div', { class: 'row' }, h('span', { class: 'dim gap' }, name), label), canvas), draw];
       };
@@ -587,7 +495,7 @@ const KINDS = {
 // files, or to other widgets. `widget.load()` and `widget.save()` are all they get.
 
 const FRAME_START = `<!doctype html><meta charset="utf-8"><style>
-:root{color-scheme:dark;--accent:#61ccff}html,body{height:100%;margin:0}
+:root{color-scheme:dark;--accent:${accentColor()};--on-accent:${accentColor('--on-accent')}}html,body{height:100%;margin:0}
 body{box-sizing:border-box;padding:12px;color:#fff;font:13px "Segoe UI",sans-serif;overflow:auto}</style><script>
 const widget={save(value){parent.postMessage({widget:'save',value},'*')},
 load(){return new Promise(done=>{addEventListener('message',function got(e){if(e.source===parent&&e.data&&e.data.widget==='loaded'){removeEventListener('message',got);done(e.data.value)}});parent.postMessage({widget:'load'},'*')})}};
@@ -616,8 +524,9 @@ const SAMPLE = `<h3 id="hi"></h3>
 
 <style>
   h3 { margin: 0 0 10px; font-weight: 600; }
-  button { background: var(--accent); border: 0;
-           border-radius: 6px; padding: 6px 12px; }
+  /* These follow the accent colour in Windows. */
+  button { background: var(--accent); color: var(--on-accent);
+           border: 0; border-radius: 6px; padding: 6px 12px; }
 </style>
 
 <script>

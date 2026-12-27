@@ -1,12 +1,27 @@
 //! Choices that are remembered between runs, stored in the registry.
 
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_B,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 use windows::core::{PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\TaskbarApp");
+/// Windows' own colour settings.
+const THEME: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const STYLE: PCWSTR = w!("FullWidthBar");
 const TIMER_X: PCWSTR = w!("TimerX");
 const TIMER_Y: PCWSTR = w!("TimerY");
+const AIM_SPEED: PCWSTR = w!("AimSpeed");
+const GLASS_TINT: PCWSTR = w!("GlassTint");
+const HOTKEY: PCWSTR = w!("Hotkey");
+const RADIOS_BEFORE: PCWSTR = w!("RadiosBeforeAirplane");
+const TIMER_SILENT: PCWSTR = w!("TimerSilent");
 const NO_FULLSCREEN_TIME: PCWSTR = w!("HideTimeInFullscreen");
 /// Only present while we have changed the Windows taskbar's own setting.
 const ORIGINAL_AUTO_HIDE: PCWSTR = w!("OriginalAutoHide");
@@ -32,8 +47,24 @@ pub fn save_style(style: Style) {
 
 /// Windows' own "Transparency effects" setting.
 pub fn transparency_effects() -> bool {
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    read_from(key, w!("EnableTransparency")) != Some(0)
+    read_from(THEME, w!("EnableTransparency")) != Some(0)
+}
+
+/// Whether Windows and its apps are dark.
+pub fn is_dark_mode() -> bool {
+    read_from(THEME, w!("AppsUseLightTheme")) == Some(0)
+}
+
+pub fn set_dark_mode(dark: bool) {
+    for name in [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")] {
+        write_to(THEME, name, !dark as u32);
+    }
+    // Apps watch for this to change colour while they're open.
+    let changed = LPARAM(w!("ImmersiveColorSet").as_ptr() as isize);
+    let (to_all, nothing) = (HWND_BROADCAST, WPARAM(0));
+    unsafe {
+        SendMessageTimeoutW(to_all, WM_SETTINGCHANGE, nothing, changed, SMTO_ABORTIFHUNG, 200, None)
+    };
 }
 
 pub fn fullscreen_time() -> bool {
@@ -42,6 +73,81 @@ pub fn fullscreen_time() -> bool {
 
 pub fn save_fullscreen_time(show: bool) {
     write(NO_FULLSCREEN_TIME, !show as u32);
+}
+
+/// How fast the mouse has to head for the dock to open it early, in DIPs per second.
+pub fn aim_speed() -> u32 {
+    read(AIM_SPEED).unwrap_or(2500).clamp(800, 6000)
+}
+pub fn save_aim_speed(speed: u32) {
+    write(AIM_SPEED, speed);
+}
+
+/// How dark the frosted glass is, in percent.
+pub fn glass_tint() -> u32 {
+    read(GLASS_TINT).unwrap_or(62).clamp(20, 95)
+}
+pub fn save_glass_tint(percent: u32) {
+    write(GLASS_TINT, percent);
+}
+
+/// Which kinds of radio to turn back on after aeroplane mode, as bits.
+pub fn radios_before_airplane() -> u32 {
+    read(RADIOS_BEFORE).unwrap_or(u32::MAX)
+}
+pub fn save_radios_before_airplane(radios: u32) {
+    write(RADIOS_BEFORE, radios);
+}
+
+pub fn timer_sound() -> bool {
+    read(TIMER_SILENT) != Some(1)
+}
+pub fn save_timer_sound(on: bool) {
+    write(TIMER_SILENT, !on as u32);
+}
+
+/// The shortcut that switches to the Windows taskbar and back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hotkey {
+    pub modifiers: HOT_KEY_MODIFIERS,
+    /// A letter, a digit or F1 to F12, as a virtual key code.
+    pub key: u32,
+}
+
+impl Hotkey {
+    /// `None` if it isn't one we allow: it needs Ctrl or Alt, to not get in the
+    /// way of typing.
+    pub fn new(modifiers: u32, key: u32) -> Option<Self> {
+        let modifiers = HOT_KEY_MODIFIERS(modifiers & (MOD_CONTROL | MOD_ALT | MOD_SHIFT).0);
+        let has_modifier = modifiers.0 & (MOD_CONTROL | MOD_ALT).0 != 0;
+        let is_key = matches!(key, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x7B);
+        (has_modifier && is_key).then_some(Self { modifiers, key })
+    }
+
+    pub fn load() -> Self {
+        read(HOTKEY).and_then(|value| Self::new(value >> 16, value & 0xFFFF)).unwrap_or(Self {
+            modifiers: MOD_CONTROL | MOD_ALT,
+            key: VK_B.0 as u32,
+        })
+    }
+
+    pub fn save(self) {
+        write(HOTKEY, self.modifiers.0 << 16 | self.key);
+    }
+}
+
+impl std::fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        for (modifier, name) in [(MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+")] {
+            if self.modifiers.0 & modifier.0 != 0 {
+                f.write_str(name)?;
+            }
+        }
+        match self.key {
+            0x70..=0x7B => write!(f, "F{}", self.key - 0x6F),
+            key => write!(f, "{}", key as u8 as char),
+        }
+    }
 }
 
 /// Where the last timer window was left, in pixels.
@@ -82,6 +188,25 @@ fn read_from(key: PCWSTR, name: PCWSTR) -> Option<u32> {
 }
 
 fn write(name: PCWSTR, value: u32) {
+    write_to(KEY, name, value);
+}
+
+fn write_to(key: PCWSTR, name: PCWSTR, value: u32) {
     let data = Some((&raw const value).cast());
-    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, KEY, name, REG_DWORD.0, data, 4) };
+    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD.0, data, 4) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkeys_need_a_modifier_and_an_ordinary_key() {
+        let text = |modifiers, key| Hotkey::new(modifiers, key).map(|hotkey| hotkey.to_string());
+        assert_eq!(text(3, 'B' as u32).as_deref(), Some("Ctrl+Alt+B"));
+        assert_eq!(text(6, 0x7B).as_deref(), Some("Ctrl+Shift+F12"));
+        assert_eq!(text(0, 'B' as u32), None, "would block typing");
+        assert_eq!(text(4, 'B' as u32), None, "just a capital letter");
+        assert_eq!(text(2, 0x0D), None, "not Enter");
+    }
 }

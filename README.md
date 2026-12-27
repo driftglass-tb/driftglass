@@ -14,20 +14,49 @@ A second dock in the bottom right has quick settings and the clock. A third in t
 bottom left has CPU and memory meters and the weather. When an app is
 maximized they all tuck away behind small hints, and the middle one shows the time.
 
+Opening the middle one brings out the others too, and so does holding the Windows key.
+
 Over fullscreen apps only the middle hint stays. Click it to open the dock, or turn
-it off in the right-click menu.
+it off in the dock settings.
 
 ## Run
 
     cargo build --release
     target/release/taskbar-app.exe
 
-- **Ctrl+Alt+B** switches between the dock and the Windows taskbar.
-- **Click** a window to focus or minimize it, **middle-click** to close it.
-- **Right-click** for "Full-width bar" (always visible, apps make room for it),
-  "Start at login" and "Exit".
+- **Ctrl+Alt+B** (can be changed) switches between the dock and the Windows taskbar.
+- Each app has one button. Dots under it mean that it has more than one window.
+- **Click** it to focus or minimize the window. With several windows, that goes to the
+  last used one, and then to the next with every click.
+- **Hover** over it for live previews of its windows, and over a preview to see that window
+  at full size. Click a preview to focus or minimize the window.
+- **Middle-click** to close a window.
+- **^** in the right dock opens the tray icons. They can be clicked and right-clicked as
+  usual.
+- **Right-click** for "Dock settings" and "Exit".
 
 If the Windows taskbar is ever left hidden, run `taskbar-app.exe --restore`.
+
+## Quick settings
+
+The gear in the right dock opens quick settings, laid out like the ones in Windows.
+The arrow on a tile or slider opens more:
+
+- **Wi-Fi**: connect with a password, disconnect and forget networks. Work and school
+  networks that need more than a password still go through Windows' settings.
+- **Bluetooth**: pair and remove devices, and connect or disconnect audio ones.
+- **Sound**: the output, and a volume mixer for each app.
+- **Brightness** of each screen, if it can be controlled.
+
+There are also tiles for aeroplane mode, night light, dark mode, the microphone, the mobile
+hotspot, projecting, casting and live captions.
+
+Some things rely on parts of Windows that Microsoft doesn't document, and could stop
+working after an update: switching night light, choosing the sound output, and showing a
+window at full size from its preview.
+
+**Dock settings** at the bottom has the app's own: the full-width bar, starting at login,
+the shortcut, how easily the dock opens and how dark the glass is.
 
 ## Widgets panel
 
@@ -44,6 +73,7 @@ With the keyboard, use the arrow keys, Enter and Delete.
 - Widgets written in code run in a sandbox. They can use the internet, but can't reach
   files, programs or other widgets. `widget.save(value)` and `widget.load()` remember
   one value per widget.
+  The CSS variables `--accent` and `--on-accent` follow the accent colour in Windows.
 - **Export** and **Import** share a widget as a file.
 - Everything is stored in `%APPDATA%\TaskbarApp\widgets.json`.
 - The panel needs WebView2, which comes with Windows 11.

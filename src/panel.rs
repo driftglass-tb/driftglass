@@ -1,15 +1,18 @@
-//! The widgets panel: a window showing `panel.html` in WebView2.
+//! The widgets panel and the quick settings: web pages in WebView2.
 //!
-//! It runs in its own process, so all of its memory is freed when it closes.
+//! Each runs in its own process, so all of its memory is freed when it closes.
 //! The page asks for things by posting `{id, call, ...}` messages, and gets
 //! `{id, ok, value}` back. Only the page itself can do that: widgets written by
 //! users run in sandboxed frames.
 
+use crate::accent::Accent;
 use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
+use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
-use crate::{AnyResult, http, settings, timer, weather};
+use crate::bar::press_keys;
+use crate::{AnyResult, autostart, bar, http, quick, timer, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
@@ -23,23 +26,56 @@ use webview2_com::{
 use windows::Data::Json::{JsonObject, JsonValue};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_K, VK_L, VK_LWIN};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-const PAGE: &str = include_str!("panel.html");
-const CLASS: PCWSTR = w!("TaskbarAppPanel");
-const VIEWS: [&str; 2] = ["widgets", "weather"];
+/// One of the two windows this can be.
+struct Kind {
+    class: PCWSTR,
+    title: PCWSTR,
+    mutex: PCWSTR,
+    page: &'static str,
+    views: &'static [&'static str],
+    /// In DIPs.
+    width: f32,
+    height: f32,
+    on_right: bool,
+}
+
+static WIDGETS: Kind = Kind {
+    class: w!("TaskbarAppPanel"),
+    title: w!("Widgets"),
+    mutex: w!("Local\\TaskbarAppPanel"),
+    page: include_str!("pages/widgets.html"),
+    views: &["widgets", "weather"],
+    width: 764.0,
+    height: 740.0,
+    on_right: false,
+};
+static QUICK: Kind = Kind {
+    class: w!("TaskbarAppSettings"),
+    title: w!("Quick settings"),
+    mutex: w!("Local\\TaskbarAppSettings"),
+    page: include_str!("pages/quick.html"),
+    views: &["quick", "dock-settings"],
+    width: 364.0,
+    height: 470.0, // the page then asks for what it needs
+    on_right: true,
+};
+// `PCWSTR` is a plain pointer to text that never changes.
+unsafe impl Sync for Kind {}
 
 /// In DIPs.
-const WIDTH: f32 = 764.0;
-const HEIGHT: f32 = 740.0;
 const SIDE_GAP: f32 = 10.0;
-/// Leaves room for the widgets dock.
+/// Leaves room for the docks.
 const BOTTOM_GAP: f32 = 80.0;
 
 /// Background, as 0x00BBGGRR. Matches the page, so there's no flash.
@@ -49,6 +85,8 @@ const BACKGROUND: COLORREF = COLORREF(0x001C1C1C);
 const WM_SHOW_VIEW: u32 = WM_APP + 1;
 /// From a background thread: `lparam` is a `Box<Reply>`.
 const WM_REPLY: u32 = WM_APP + 2;
+/// From a background thread: `lparam` is a `Box<String>` of JSON for the page.
+const WM_EVENT: u32 = WM_APP + 3;
 const CLOSE_TIMER: usize = 1;
 /// Time for the page's last save to reach us.
 const CLOSE_DELAY_MS: u32 = 300;
@@ -59,6 +97,7 @@ struct Reply {
 }
 
 thread_local! {
+    static KIND: Cell<&'static Kind> = const { Cell::new(&WIDGETS) };
     static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
     /// Kept for as long as the window is.
     static GLASS: RefCell<Option<(GlassMaker, Glass)>> = const { RefCell::new(None) };
@@ -70,11 +109,17 @@ thread_local! {
     static VIEW: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Called by the dock. Opens the panel, switches it to `view`, or closes it.
+fn kind_of(view: &str) -> &'static Kind {
+    if QUICK.views.contains(&view) { &QUICK } else { &WIDGETS }
+}
+
+/// Called by the dock. Opens the window with `view`, switches to it, or closes it.
 pub fn toggle(view: &str) {
     unsafe {
-        if let Ok(hwnd) = FindWindowW(CLASS, None) {
-            let _ = PostMessageW(Some(hwnd), WM_SHOW_VIEW, WPARAM(view_index(view)), LPARAM(0));
+        let kind = kind_of(view);
+        if let Ok(hwnd) = FindWindowW(kind.class, None) {
+            let index = WPARAM(view_index(kind, view));
+            let _ = PostMessageW(Some(hwnd), WM_SHOW_VIEW, index, LPARAM(0));
         } else if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).args(["--panel", view]).spawn();
             // We got the click, so we're the one who can let it take focus.
@@ -83,19 +128,21 @@ pub fn toggle(view: &str) {
     }
 }
 
-fn view_index(view: &str) -> usize {
-    VIEWS.iter().position(|name| *name == view).unwrap_or(0)
+fn view_index(kind: &Kind, view: &str) -> usize {
+    kind.views.iter().position(|name| *name == view).unwrap_or(0)
 }
 
 pub fn run(view: &str) -> AnyResult<()> {
     unsafe {
-        let _mutex = CreateMutexW(None, true, w!("Local\\TaskbarAppPanel"))?;
+        let kind = kind_of(view);
+        KIND.set(kind);
+        let _mutex = CreateMutexW(None, true, kind.mutex)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(()); // a double click; the first one is still starting
         }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        VIEW.set(view_index(view));
-        let hwnd = create_window()?;
+        VIEW.set(view_index(kind, view));
+        let hwnd = create_window(kind)?;
         // Shown before there's anything in it, because the web engine slows down
         // pages that aren't visible. Its background is already the right colour.
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -111,7 +158,7 @@ pub fn run(view: &str) -> AnyResult<()> {
     }
 }
 
-unsafe fn create_window() -> AnyResult<HWND> {
+unsafe fn create_window(kind: &Kind) -> AnyResult<HWND> {
     unsafe {
         let mut cursor = POINT::default();
         GetCursorPos(&mut cursor)?;
@@ -120,8 +167,14 @@ unsafe fn create_window() -> AnyResult<HWND> {
         let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
         let screen = monitor.bounds;
         let room = screen.bottom - screen.top - pixels(BOTTOM_GAP + SIDE_GAP);
-        let width = pixels(WIDTH).min(screen.right - screen.left - 2 * pixels(SIDE_GAP));
-        let height = pixels(HEIGHT).min(room);
+        let width = pixels(kind.width).min(screen.right - screen.left - 2 * pixels(SIDE_GAP));
+        let height = pixels(kind.height).min(room);
+
+        let left = if kind.on_right {
+            screen.right - pixels(SIDE_GAP) - width
+        } else {
+            screen.left + pixels(SIDE_GAP)
+        };
 
         let instance = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW {
@@ -129,7 +182,7 @@ unsafe fn create_window() -> AnyResult<HWND> {
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: CreateSolidBrush(BACKGROUND),
-            lpszClassName: CLASS,
+            lpszClassName: kind.class,
             ..Default::default()
         });
         if settings::transparency_effects()
@@ -144,10 +197,10 @@ unsafe fn create_window() -> AnyResult<HWND> {
             if has_glass() { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | glass_style,
-            CLASS,
-            w!("Widgets"),
+            kind.class,
+            kind.title,
             WS_POPUP | WS_CLIPCHILDREN,
-            screen.left + pixels(SIDE_GAP),
+            left,
             screen.bottom - pixels(BOTTOM_GAP) - height,
             width,
             height,
@@ -175,6 +228,37 @@ unsafe fn create_window() -> AnyResult<HWND> {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4);
         Ok(hwnd)
     }
+}
+
+/// Changes the height, in DIPs, keeping the bottom where it is.
+fn resize(hwnd: HWND, height: f32) {
+    let mut area = RECT::default();
+    let monitor = unsafe {
+        if GetWindowRect(hwnd, &mut area).is_err() {
+            return;
+        }
+        Monitor::get(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
+    };
+    let Some(monitor) = monitor else { return };
+    let scale = monitor.dpi as f32 / 96.0;
+    let highest = monitor.bounds.top + (SIDE_GAP * scale) as i32;
+    area.top = (area.bottom - (height.max(80.0) * scale).round() as i32).max(highest);
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    unsafe {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, area.left, area.top, width, height, flags);
+    }
+    GLASS.with_borrow_mut(|glass| {
+        if let Some((_, glass)) = glass {
+            let _ = glass.place(area, DOCK_RADIUS * scale, 1.0);
+        }
+    });
+    CONTROLLER.with_borrow(|controller| {
+        if let Some(controller) = controller {
+            let inside = RECT { left: 0, top: 0, right: width, bottom: height };
+            let _ = unsafe { controller.SetBounds(inside) };
+        }
+    });
 }
 
 fn has_glass() -> bool {
@@ -279,11 +363,14 @@ fn create_webview(hwnd: HWND) -> AnyResult<()> {
         }));
         webview.add_PermissionRequested(&on_permission, &mut token)?;
 
-        let page = if has_glass() {
-            PAGE.replacen("<html>", "<html class=\"glass\">", 1)
-        } else {
-            PAGE.to_string()
-        };
+        let page = KIND.get().page;
+        let mut page = page
+            .replacen("/* common.css */", include_str!("pages/common.css"), 1)
+            .replacen("/* common.js */", include_str!("pages/common.js"), 1);
+        let class = if has_glass() { "glass" } else { "" };
+        let (tint, accent) = (settings::glass_tint(), Accent::load().css());
+        let html = format!("<html class=\"{class}\" style=\"--tint: {tint}%; {accent}\">");
+        page = page.replacen("<html>", &html, 1);
         webview.NavigateToString(&HSTRING::from(page))?;
     }
     CONTROLLER.set(Some(controller));
@@ -302,7 +389,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_SHOW_VIEW => {
             if VIEW.get() == wp.0 && !BUSY.get() {
                 close(hwnd);
-            } else if let Some(view) = VIEWS.get(wp.0) {
+            } else if let Some(view) = KIND.get().views.get(wp.0) {
                 VIEW.set(wp.0);
                 post(&format!("{{\"event\":\"view\",\"view\":\"{view}\"}}"));
                 let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -312,6 +399,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let reply = unsafe { Box::from_raw(lp.0 as *mut Reply) };
             respond(reply.id, reply.result);
         }
+        WM_EVENT => post(&unsafe { Box::from_raw(lp.0 as *mut String) }),
         WM_TIMER if wp.0 == CLOSE_TIMER => {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -363,7 +451,7 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             "{{\"state\":{},\"locale\":{},\"view\":{}}}",
             load_state().unwrap_or("null".into()),
             quote(&weather::locale()),
-            quote(VIEWS[VIEW.get()]),
+            quote(KIND.get().views[VIEW.get()]),
         )),
         "ready" => {
             READY.set(true);
@@ -372,7 +460,7 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         }
         "save" => save_state(&text("state")).map(|_| "null".into()).map_err(|e| e.to_string()),
         "view" => {
-            VIEW.set(view_index(&text("view")));
+            VIEW.set(view_index(KIND.get(), &text("view")));
             done()
         }
         "busy" => {
@@ -402,9 +490,65 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             let url = text("url");
             return in_background(hwnd, id, move || http::get_url(&url).map_err(|e| e.message()));
         }
-        _ => Err("Unknown request.".into()),
+        "options" => Ok(options()),
+        "setOption" => set_option(&text("name"), number("value")).map(|()| "null".into()),
+        "setHotkey" => match Hotkey::new(number("modifiers") as u32, number("key") as u32) {
+            Some(hotkey) if bar::change_hotkey(hotkey) => {
+                hotkey.save();
+                Ok(quote(&hotkey.to_string()))
+            }
+            Some(hotkey) => Err(format!("{hotkey} is used by another app.")),
+            None => Err("Use Ctrl or Alt with a letter, a number or F1 to F12.".into()),
+        },
+        "resize" => {
+            resize(hwnd, number("height") as f32);
+            done()
+        }
+        "project" => project(&text("mode")),
+        "press" => press(&text("keys")),
+        other => match quick::request(other, message, Notifier(hwnd.0 as isize)) {
+            Some(work) => return in_background(hwnd, id, work),
+            None => Err("Unknown request.".into()),
+        },
     };
     respond(id, result);
+}
+
+/// Sends events to the page from any thread.
+#[derive(Clone, Copy)]
+pub struct Notifier(isize);
+
+impl Notifier {
+    pub fn send(self, json: &str) {
+        let event = Box::into_raw(Box::new(json.to_string()));
+        unsafe {
+            if PostMessageW(Some(HWND(self.0 as _)), WM_EVENT, WPARAM(0), LPARAM(event as isize)).is_err() {
+                drop(Box::from_raw(event)); // the window has closed
+            }
+        }
+    }
+}
+
+/// Changes which screens are used, like Win+P.
+fn project(mode: &str) -> Result<String, String> {
+    if !["internal", "clone", "extend", "external"].contains(&mode) {
+        return Err("Unknown mode.".into());
+    }
+    std::process::Command::new("DisplaySwitch.exe")
+        .arg(format!("/{mode}"))
+        .spawn()
+        .map(|_| "null".into())
+        .map_err(|error| error.to_string())
+}
+
+/// Presses the shortcut of a Windows tool that can't be opened in another way.
+fn press(keys: &str) -> Result<String, String> {
+    match keys {
+        "cast" => press_keys(&[VK_LWIN, VK_K]),
+        "captions" => press_keys(&[VK_LWIN, VK_CONTROL, VK_L]),
+        _ => return Err("Unknown shortcut.".into()),
+    }
+    Ok("null".into())
 }
 
 /// Runs `work` on another thread. The text it returns is sent as a JSON string.
@@ -439,11 +583,46 @@ fn post(json: &str) {
 }
 
 /// As a JSON string, with quotes and escapes.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     JsonValue::CreateStringValue(&HSTRING::from(text))
         .and_then(|value| value.Stringify())
         .map(|json| json.to_string())
         .unwrap_or("\"\"".into())
+}
+
+/// The app's own settings, for the settings window.
+fn options() -> String {
+    format!(
+        "{{\"fullWidth\":{},\"login\":{},\"fullscreenTime\":{},\"timerSound\":{},\
+         \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"hotkey\":{}}}",
+        settings::load_style() == Style::Bar,
+        autostart::is_enabled(),
+        settings::fullscreen_time(),
+        settings::timer_sound(),
+        settings::aim_speed(),
+        settings::glass_tint(),
+        has_glass(),
+        quote(&Hotkey::load().to_string()),
+    )
+}
+
+fn set_option(name: &str, value: f64) -> Result<(), String> {
+    let on = value != 0.0;
+    match name {
+        "fullWidth" => settings::save_style(if on { Style::Bar } else { Style::Dock }),
+        "login" => {
+            if autostart::is_enabled() != on {
+                autostart::toggle();
+            }
+        }
+        "fullscreenTime" => settings::save_fullscreen_time(on),
+        "timerSound" => settings::save_timer_sound(on),
+        "aimSpeed" => settings::save_aim_speed(value as u32),
+        "glassTint" => settings::save_glass_tint(value as u32),
+        _ => return Err("Unknown setting.".into()),
+    }
+    bar::reload();
+    Ok(())
 }
 
 fn stats() -> String {
@@ -479,6 +658,22 @@ fn open(target: &str) -> Result<String, String> {
         "weather" => "shell:AppsFolder\\Microsoft.BingWeather_8wekyb3d8bbwe!App",
         "task-manager" => "taskmgr.exe",
         "location-settings" => "ms-settings:privacy-location",
+        "wifi-settings" => "ms-settings:network-wifi",
+        "bluetooth-settings" => "ms-settings:bluetooth",
+        "microphone-settings" => "ms-settings:privacy-microphone",
+        "dark-settings" => "ms-settings:colors",
+        "accessibility" => "ms-settings:easeofaccess",
+        "power-settings" => "ms-settings:powersleep",
+        "hotspot-settings" => "ms-settings:network-mobilehotspot",
+        "vpn-settings" => "ms-settings:network-vpn",
+        "display-settings" => "ms-settings:display",
+        "captions-settings" => "ms-settings:easeofaccess-closedcaptioning",
+        "location-privacy" => "ms-settings:privacy-location",
+        "night-light" => "ms-settings:nightlight",
+        "sound-settings" => "ms-settings:sound",
+        "windows-settings" => "ms-settings:",
+        // Battery, VPN and whatever else this PC has.
+        "quick-settings" => "ms-actioncenter:controlcenter/&showFooter=true",
         url if url.starts_with("https://") || url.starts_with("http://") => url,
         _ => return Err("Only web addresses can be opened.".into()),
     };

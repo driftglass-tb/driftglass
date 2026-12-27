@@ -4,6 +4,7 @@
 //! It needs a window to itself, so there's one right underneath each window that
 //! has glass. It's the owner of the window above it, which keeps the two together.
 
+use crate::peek;
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionRoundedRectangleGeometry, Compositor, SpriteVisual};
@@ -47,6 +48,7 @@ impl GlassMaker {
     /// Creates a hidden glass window.
     pub fn make(&self) -> Result<Glass> {
         let hwnd = create_window()?;
+        peek::exempt(hwnd);
         let on = BOOL(1);
         let value = (&raw const on).cast();
         unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, value, 4) }?;

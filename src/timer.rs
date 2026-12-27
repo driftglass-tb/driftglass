@@ -3,12 +3,13 @@
 //! Each runs in its own process, so it carries on when the widgets panel that
 //! started it is closed. The panel finds it again by its id.
 
+use crate::accent::Accent;
 use crate::canvas::*;
 use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
 use crate::pomodoro::{Clock, Millis, Phase, Plan, ROUNDS};
 use crate::surface::Surface;
-use crate::{AnyResult, settings};
+use crate::{AnyResult, peek, settings};
 use std::cell::RefCell;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,6 +50,7 @@ const FOCUS: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 0.45, b: 0.35, a: 1.0 };
 const BREAK: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.42, g: 0.85, b: 0.55, a: 1.0 };
 const TRACK: D2D1_COLOR_F = grey(1.0, 0.13);
 const DIM: D2D1_COLOR_F = grey(1.0, 0.75);
+/// On the focus and break colours.
 const ON_COLOR: D2D1_COLOR_F = grey(0.07, 1.0);
 const HOVER: D2D1_COLOR_F = grey(1.0, 0.16);
 
@@ -141,6 +143,8 @@ struct Timer {
     hwnd: HWND,
     clock: Clock,
     glass: Option<(GlassMaker, Glass)>,
+    tint: u32,
+    accent: Accent,
     factory: ID2D1Factory,
     label: IDWriteTextFormat,
     heading: IDWriteTextFormat,
@@ -207,12 +211,15 @@ pub fn run(id: &str, plan: &[&str]) -> AnyResult<()> {
             Some(instance),
             None,
         )?;
+        peek::exempt(hwnd);
         let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let format = |font, size| text_format(&write, font, size, DWRITE_TEXT_ALIGNMENT_CENTER);
         let mut timer = Timer {
             hwnd,
             clock: Clock::new(plan, now()),
             glass,
+            tint: settings::glass_tint(),
+            accent: Accent::load(),
             factory: create_factory()?,
             label: format(w!("Segoe UI"), 13.0)?,
             heading: format(w!("Segoe UI"), 23.0)?,
@@ -336,7 +343,9 @@ impl Timer {
             unsafe {
                 // The user's own alarm sound, from Windows' sound settings.
                 let sound = w!("Notification.Looping.Alarm");
-                let _ = PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC);
+                if settings::timer_sound() {
+                    let _ = PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC);
+                }
                 let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             }
@@ -520,13 +529,13 @@ impl Timer {
     fn paint(&self, target: &Target, (left, blink): (u64, bool)) {
         let clock = &self.clock;
         let color = match clock.phase() {
-            Phase::Countdown => ACCENT,
+            Phase::Countdown => self.accent.color(),
             Phase::Focus => FOCUS,
             Phase::ShortBreak | Phase::LongBreak => BREAK,
         };
         let whole = rect(0.0, 0.0, SIZE, SIZE);
-        let tint = if self.glass.is_some() { &GLASS_TINT } else { &SOLID_TINT };
-        target.fill(whole, MIDDLE, tint);
+        let tint = if self.glass.is_some() { glass_tint(self.tint) } else { SOLID_TINT };
+        target.fill(whole, MIDDLE, &tint);
         if blink {
             target.fill(whole, MIDDLE, &D2D1_COLOR_F { a: 0.35, ..color });
         }
@@ -604,7 +613,11 @@ impl Timer {
                     Phase::Focus => "Start focus",
                     Phase::ShortBreak | Phase::LongBreak => "Start break",
                 };
-                target.colored_text(text, &self.main, area, &ON_COLOR);
+                let on_color = match clock.phase() {
+                    Phase::Countdown => self.accent.text_color(),
+                    _ => ON_COLOR,
+                };
+                target.colored_text(text, &self.main, area, &on_color);
                 continue;
             }
             if self.hover == Some(button) {

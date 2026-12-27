@@ -10,9 +10,10 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 pub const TEXT: D2D1_COLOR_F = grey(1.0, 1.0);
-pub const ACCENT: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.38, g: 0.80, b: 1.0, a: 1.0 };
-/// Over frosted glass. Dark enough for white text when there's white behind it.
-pub const GLASS_TINT: D2D1_COLOR_F = grey(0.09, 0.62);
+/// Over frosted glass, which needs to be dark enough for white text.
+pub fn glass_tint(percent: u32) -> D2D1_COLOR_F {
+    grey(0.09, percent as f32 / 100.0)
+}
 /// The same without glass.
 pub const SOLID_TINT: D2D1_COLOR_F = grey(0.11, 0.94);
 pub const EDGE_LINE: D2D1_COLOR_F = grey(1.0, 0.16);

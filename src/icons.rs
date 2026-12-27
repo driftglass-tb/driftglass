@@ -30,7 +30,7 @@ impl IconLoader {
         image
     }
 
-    fn convert(&self, icon: HICON) -> Result<IWICBitmapSource> {
+    pub fn convert(&self, icon: HICON) -> Result<IWICBitmapSource> {
         unsafe {
             let bitmap = self.0.CreateBitmapFromHICON(icon)?;
             // The pixel format Direct2D needs.
@@ -64,7 +64,15 @@ fn from_window(hwnd: HWND) -> Option<HICON> {
     }
 }
 
-fn from_store_app(hwnd: HWND) -> Option<HICON> {
+/// What makes windows belong to the same app: the id that the app gave them, or else
+/// the program they're from.
+pub fn app_of(hwnd: HWND) -> String {
+    let id = app_id(hwnd).or_else(|| program(hwnd));
+    id.map_or_else(|| format!("{hwnd:?}"), |id| id.to_lowercase())
+}
+
+/// Store apps always have one, others can.
+fn app_id(hwnd: HWND) -> Option<String> {
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
         let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
@@ -72,18 +80,14 @@ fn from_store_app(hwnd: HWND) -> Option<HICON> {
             return None;
         }
         let id = PropVariantToStringAlloc(&value).ok()?;
-        let path = HSTRING::from(format!("shell:AppsFolder\\{}", id.display()));
+        let text = id.to_string().ok();
         CoTaskMemFree(Some(id.0.cast()));
-
-        let mut pidl = std::ptr::null_mut();
-        SHParseDisplayName(&path, None, &mut pidl, 0, None).ok()?;
-        let icon = shell_icon(PCWSTR(pidl.cast()), SHGFI_PIDL);
-        CoTaskMemFree(Some(pidl.cast()));
-        icon
+        text.filter(|text| !text.is_empty())
     }
 }
 
-fn from_exe(hwnd: HWND) -> Option<HICON> {
+/// The path of the window's `.exe`.
+fn program(hwnd: HWND) -> Option<String> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -94,8 +98,24 @@ fn from_exe(hwnd: HWND) -> Option<HICON> {
         let found = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, text, &mut length);
         let _ = CloseHandle(process);
         found.ok()?;
-        shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))
+        Some(String::from_utf16_lossy(&path[..length as usize]))
     }
+}
+
+fn from_store_app(hwnd: HWND) -> Option<HICON> {
+    let path = HSTRING::from(format!("shell:AppsFolder\\{}", app_id(hwnd)?));
+    unsafe {
+        let mut pidl = std::ptr::null_mut();
+        SHParseDisplayName(&path, None, &mut pidl, 0, None).ok()?;
+        let icon = shell_icon(PCWSTR(pidl.cast()), SHGFI_PIDL);
+        CoTaskMemFree(Some(pidl.cast()));
+        icon
+    }
+}
+
+fn from_exe(hwnd: HWND) -> Option<HICON> {
+    let path = HSTRING::from(program(hwnd)?);
+    shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))
 }
 
 fn shell_icon(item: PCWSTR, flags: SHGFI_FLAGS) -> Option<HICON> {

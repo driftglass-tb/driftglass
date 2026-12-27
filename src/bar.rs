@@ -1,17 +1,21 @@
 //! The docks (or the full-width bar): follow the mouse, track open windows,
 //! handle clicks.
 
+use crate::accent::Accent;
 use crate::aim::{Aim, Point};
 use crate::dock::{Dock, FRAME_TIMER, MOUSE_LEFT};
 use crate::glass::{Glass, GlassMaker};
-use crate::icons::IconLoader;
+use crate::icons::{self, IconLoader};
 use crate::layout::{CORNER_ZONE, EDGE_ZONE_HEIGHT, HINT_ZONE, Item, Kind, Layout};
 use crate::monitor::{Monitor, Reservation};
 use crate::render::{DOCK_RADIUS, Renderer, View};
-use crate::settings::{self, Style};
+use crate::preview::Preview;
+use crate::settings::{self, Hotkey, Style};
+use crate::tray::{self, Click};
+use crate::tray_panel::{PanelIcon, TrayPanel};
 use crate::weather::Weather;
 use crate::widgets::Widgets;
-use crate::{AnyResult, app_windows, autostart, panel, taskbar};
+use crate::{AnyResult, app_windows, panel, taskbar};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -25,11 +29,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
-
-// To change the shortcut, edit these. HOTKEY_TEXT is only what the menu shows.
-const HOTKEY_TEXT: &str = "Ctrl+Alt+B";
-const HOTKEY_MODIFIERS: HOT_KEY_MODIFIERS = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0);
-const HOTKEY_KEY: VIRTUAL_KEY = VK_B;
 
 const TICK_MS: u32 = 100;
 /// Windows tells us when windows change; this catches anything it misses.
@@ -50,28 +49,92 @@ const WIDGETS: usize = 2;
 const ARRIVAL_TIME: Duration = Duration::from_millis(300);
 const AIM_MS: u32 = 15;
 
+/// How long the mouse has to be on a button before the first preview. After that,
+/// moving to another button shows its preview at once.
+const PREVIEW_DELAY: Duration = Duration::from_millis(350);
+/// Time to get from the button into the preview.
+const PREVIEW_LINGER: Duration = Duration::from_millis(250);
+/// How long the mouse has to be in the preview to show the window at full size.
+const PEEK_DELAY: Duration = Duration::from_millis(200);
+
+/// How long the Windows key has to be held to bring out the docks.
+const HOLD_TIME: Duration = Duration::from_millis(350);
+/// A key that does nothing. Pressing it with the Windows key tells Windows that this
+/// wasn't just a tap, so that letting go doesn't open Start.
+const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
 const TICK_TIMER: usize = 1;
 // 2 is `dock::FRAME_TIMER`.
 const AIM_TIMER: usize = 3;
 
 const MENU_CLOSE_WINDOW: i32 = 1;
 const MENU_SWITCH: i32 = 2;
-const MENU_AUTOSTART: i32 = 3;
+const MENU_SETTINGS: i32 = 3;
 const MENU_EXIT: i32 = 4;
-const MENU_STYLE: i32 = 5;
-const MENU_FULLSCREEN_TIME: i32 = 6;
 
+/// From the settings window: something in the registry has changed.
+const WM_RELOAD: u32 = WM_APP + 1;
+/// From the settings window: use this shortcut. Answers 1 if that worked.
+const WM_SET_HOTKEY: u32 = WM_APP + 2;
+const TITLE: PCWSTR = w!("Taskbar App");
+
+/// Tells the running docks to read their settings again.
+pub fn reload() {
+    if let Ok(hwnd) = unsafe { FindWindowW(w!("TaskbarAppBar"), TITLE) } {
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_RELOAD, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Asks the running docks to use another shortcut. False if it's taken.
+pub fn change_hotkey(hotkey: Hotkey) -> bool {
+    let mut worked = 0;
+    unsafe {
+        let Ok(hwnd) = FindWindowW(w!("TaskbarAppBar"), TITLE) else { return false };
+        let (modifiers, key) = (WPARAM(hotkey.modifiers.0 as usize), LPARAM(hotkey.key as isize));
+        let result = Some(&raw mut worked);
+        SendMessageTimeoutW(hwnd, WM_SET_HOTKEY, modifiers, key, SMTO_ABORTIFHUNG, 1000, result);
+    }
+    worked == 1
+}
+
+unsafe fn register(hwnd: HWND, hotkey: Hotkey) -> windows::core::Result<()> {
+    unsafe { RegisterHotKey(Some(hwnd), 1, hotkey.modifiers | MOD_NOREPEAT, hotkey.key) }
+}
+
+/// An app with windows.
 pub struct Task {
-    pub hwnd: HWND,
-    pub title: String,
+    /// See `icons::app_of`.
+    app: String,
+    /// In the order they were opened.
+    pub windows: Vec<Window>,
+    /// The one that was used last.
+    front: HWND,
     pub icon: Option<IWICBitmapSource>,
     pub bitmap: Option<ID2D1Bitmap>,
+}
+
+pub struct Window {
+    pub hwnd: HWND,
+    pub title: String,
+}
+
+impl Task {
+    pub fn has(&self, hwnd: HWND) -> bool {
+        self.windows.iter().any(|window| window.hwnd == hwnd)
+    }
+    pub fn title(&self) -> &str {
+        let front = self.windows.iter().find(|window| window.hwnd == self.front);
+        front.or(self.windows.first()).map_or("", |window| &window.title)
+    }
 }
 
 struct Bar {
     docks: [Dock; 3],
     /// Windows' transparency effects are on.
     transparency: bool,
+    glass_tint: u32,
+    accent: Accent,
+    hotkey: Hotkey,
     _glass_maker: Option<GlassMaker>,
     widgets: Widgets,
     renderer: Renderer,
@@ -84,12 +147,30 @@ struct Bar {
     style: Style,
     /// Nothing is maximized on this monitor, so the docks stay out.
     pinned: bool,
+    /// The main dock was called up, which brings the others out with it.
+    all_out: bool,
+    /// Since when the Windows key is down.
+    win_since: Option<Instant>,
+    /// It's being used for a shortcut, so it doesn't count as held.
+    win_shortcut: bool,
+    /// It was held for long enough, and still is.
+    win_held: bool,
     /// A fullscreen app is showing on this monitor.
     fullscreen: bool,
     /// Whether to show the time over fullscreen apps.
     fullscreen_time: bool,
     aim: Aim,
     last_cursor: POINT,
+    tray: TrayPanel,
+    preview: Preview,
+    /// The app whose button the mouse is on, and since when.
+    preview_for: Option<(String, Instant)>,
+    /// When the mouse was last somewhere that keeps the preview up.
+    preview_wanted: Instant,
+    /// Since when the mouse is in the preview.
+    in_preview: Option<Instant>,
+    /// Its button was clicked, so no preview until the mouse has been elsewhere.
+    preview_muted: Option<String>,
     /// The monitor we're on.
     monitor: Option<Monitor>,
     last_under_mouse: HMONITOR,
@@ -153,17 +234,27 @@ pub fn create() -> AnyResult<HWND> {
             Ok(Dock::new(new_window(title, glass.as_ref().map(Glass::hwnd))?, glass))
         };
         let docks = [
-            new_dock(w!("Taskbar App"))?,
+            new_dock(TITLE)?,
             new_dock(w!("Taskbar App clock"))?,
             new_dock(w!("Taskbar App widgets"))?,
         ];
         let hwnd = docks[MAIN].hwnd;
-        RegisterHotKey(Some(hwnd), 1, HOTKEY_MODIFIERS | MOD_NOREPEAT, HOTKEY_KEY.0 as u32)
-            .map_err(|_| format!("Could not register {HOTKEY_TEXT}; another app is using it."))?;
+        let hotkey = Hotkey::load();
+        register(hwnd, hotkey)
+            .map_err(|_| format!("Could not register {hotkey}; another app is using it."))?;
 
         let bar = Bar {
             docks,
+            tray: TrayPanel::new(glass_maker.as_ref(), Some(tray_proc))?,
+            preview: Preview::new(glass_maker.as_ref(), Some(preview_proc))?,
+            preview_for: None,
+            preview_wanted: Instant::now(),
+            in_preview: None,
+            preview_muted: None,
             transparency: settings::transparency_effects(),
+            glass_tint: settings::glass_tint(),
+            accent: Accent::load(),
+            hotkey,
             _glass_maker: glass_maker,
             widgets: Widgets::new(),
             renderer: Renderer::new()?,
@@ -175,9 +266,13 @@ pub fn create() -> AnyResult<HWND> {
             date: String::new(),
             style: settings::load_style(),
             pinned: false,
+            all_out: false,
+            win_since: None,
+            win_shortcut: false,
+            win_held: false,
             fullscreen: false,
             fullscreen_time: settings::fullscreen_time(),
-            aim: Aim::default(),
+            aim: Aim::new(settings::aim_speed()),
             last_cursor: POINT::default(),
             monitor: None,
             last_under_mouse: HMONITOR::default(),
@@ -244,16 +339,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     let at = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
     match msg {
         WM_TIMER if wp.0 == FRAME_TIMER => {
-            with_bar(|bar| bar.dock(hwnd).animate());
+            with_bar(|bar| bar.animate(hwnd));
         }
         WM_TIMER => {
             with_bar(match wp.0 {
-                AIM_TIMER => Bar::watch_aim,
+                AIM_TIMER => |bar: &mut Bar| {
+                    bar.watch_win_key();
+                    bar.watch_aim();
+                },
                 TICK_TIMER => Bar::tick,
                 _ => |_: &mut Bar| {},
             });
         }
         WM_HOTKEY => switch_taskbar(),
+        WM_RELOAD => {
+            with_bar(Bar::reload);
+        }
+        WM_SET_HOTKEY => {
+            let hotkey = Hotkey::new(wp.0 as u32, lp.0 as u32);
+            let worked = hotkey.and_then(|hotkey| with_bar(|bar| bar.set_hotkey(hotkey)));
+            return LRESULT(worked.unwrap_or(false) as isize);
+        }
         WM_SETTINGCHANGE => {
             with_bar(|bar| {
                 let on = settings::transparency_effects();
@@ -283,8 +389,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_MBUTTONUP => {
             with_bar(|bar| {
-                if let Some(task) = bar.task_at(hwnd, at) {
-                    app_windows::close(task);
+                // For several windows, it's not clear which one is meant.
+                if let [window] = bar.windows_at(hwnd, at)[..] {
+                    app_windows::close(window);
                 }
             });
         }
@@ -304,12 +411,71 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     LRESULT(0)
 }
 
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let at = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    thread_local! {
+        /// A double click ends with another release, which isn't a click of its own.
+        static AFTER_DOUBLE: Cell<bool> = const { Cell::new(false) };
+    }
+    let click = match msg {
+        WM_LBUTTONUP if AFTER_DOUBLE.take() => return LRESULT(0),
+        WM_LBUTTONUP => Click::Left,
+        WM_LBUTTONDBLCLK => {
+            AFTER_DOUBLE.set(true);
+            Click::Double
+        }
+        WM_RBUTTONUP => Click::Right,
+        WM_MBUTTONUP => Click::Middle,
+        WM_MOUSEMOVE => {
+            with_bar(|bar| bar.tray_hovered(at));
+            return LRESULT(0);
+        }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    };
+    // Outside `with_bar`, because the app may do something that calls us back.
+    let icon = with_bar(|bar| {
+        let index = bar.tray_icon_at(at)?;
+        Some(bar.tray.icons.get(index)?.icon.clone())
+    });
+    let mut cursor = POINT::default();
+    if let (Some(Some(icon)), Ok(())) = (icon, unsafe { GetCursorPos(&mut cursor) }) {
+        icon.click(click, cursor);
+    }
+    LRESULT(0)
+}
+
+/// For the windows that make up a preview.
+unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            with_bar(|bar| {
+                let mut cursor = POINT::default();
+                if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                    bar.preview_mouse(cursor);
+                }
+            });
+        }
+        WM_LBUTTONUP => {
+            with_bar(Bar::preview_clicked);
+        }
+        WM_MBUTTONUP => {
+            with_bar(Bar::close_previewed);
+        }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
 fn switch_taskbar() {
     let to_windows = !USING_WINDOWS_TASKBAR.get();
     USING_WINDOWS_TASKBAR.set(to_windows);
     if to_windows {
         let _ = unsafe { EndMenu() };
         with_bar(|bar| {
+            bar.preview.hide();
+            bar.tray.hide();
             for dock in &mut bar.docks {
                 dock.reset();
                 dock.set_visible(false);
@@ -326,11 +492,12 @@ fn switch_taskbar() {
 
 /// Runs outside `with_bar`, because messages keep arriving while a menu is open.
 fn show_menu(hwnd: HWND, at: (i32, i32)) {
-    let task = with_bar(|bar| {
+    let opened = with_bar(|bar| {
         bar.menu_open = true;
-        bar.task_at(hwnd, at)
-    })
-    .flatten();
+        bar.mute_preview();
+        (bar.windows_at(hwnd, at), bar.hotkey)
+    });
+    let Some((windows, hotkey)) = opened else { return };
 
     let choice = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -338,17 +505,16 @@ fn show_menu(hwnd: HWND, at: (i32, i32)) {
             let text = windows::core::HSTRING::from(text);
             let _ = AppendMenuW(menu, flags, id as usize, &text);
         };
-        if task.is_some() {
-            add(MF_STRING, MENU_CLOSE_WINDOW, "Close window");
+        if !windows.is_empty() {
+            let text = match windows.len() {
+                1 => "Close window".to_string(),
+                count => format!("Close all {count} windows"),
+            };
+            add(MF_STRING, MENU_CLOSE_WINDOW, &text);
             add(MF_SEPARATOR, 0, "");
         }
-        add(MF_STRING, MENU_SWITCH, &format!("Switch to Windows taskbar\t{HOTKEY_TEXT}"));
-        let check = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
-        let is_bar = settings::load_style() == Style::Bar;
-        add(MF_STRING | check(is_bar), MENU_STYLE, "Full-width bar");
-        let time = check(settings::fullscreen_time());
-        add(MF_STRING | time, MENU_FULLSCREEN_TIME, "Show time over fullscreen apps");
-        add(MF_STRING | check(autostart::is_enabled()), MENU_AUTOSTART, "Start at login");
+        add(MF_STRING, MENU_SWITCH, &format!("Switch to Windows taskbar\t{hotkey}"));
+        add(MF_STRING, MENU_SETTINGS, "Dock settings");
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, MENU_EXIT, "Exit");
 
@@ -367,20 +533,11 @@ fn show_menu(hwnd: HWND, at: (i32, i32)) {
     };
     with_bar(|bar| bar.menu_open = false);
 
-    match (choice, task) {
-        (MENU_CLOSE_WINDOW, Some(task)) => app_windows::close(task),
-        (MENU_SWITCH, _) => switch_taskbar(),
-        (MENU_STYLE, _) => {
-            with_bar(Bar::switch_style);
-        }
-        (MENU_FULLSCREEN_TIME, _) => {
-            with_bar(|bar| {
-                bar.fullscreen_time = !bar.fullscreen_time;
-                settings::save_fullscreen_time(bar.fullscreen_time);
-            });
-        }
-        (MENU_AUTOSTART, _) => autostart::toggle(),
-        (MENU_EXIT, _) => {
+    match choice {
+        MENU_CLOSE_WINDOW => windows.into_iter().for_each(app_windows::close),
+        MENU_SWITCH => switch_taskbar(),
+        MENU_SETTINGS => panel::toggle("dock-settings"),
+        MENU_EXIT => {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         _ => {}
@@ -404,6 +561,9 @@ impl Bar {
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
+        if full_refresh {
+            self.refresh_accent();
+        }
         if WINDOWS_CHANGED.take() || full_refresh {
             self.refresh_tasks();
         }
@@ -454,7 +614,7 @@ impl Bar {
                 self.docks[MAIN].raise();
             }
             let is_dock = self.style == Style::Dock;
-            let show_main = !fullscreen || (is_dock && self.fullscreen_time);
+            let show_main = !fullscreen || (is_dock && (self.fullscreen_time || self.any_out()));
             if show_main {
                 if is_dock {
                     self.open_or_close(cursor, &monitor);
@@ -462,9 +622,9 @@ impl Bar {
                 self.redraw_if_needed(); // before they appear, not after
             }
             self.docks[MAIN].set_visible(show_main);
-            for corner in [CLOCK, WIDGETS] {
-                self.docks[corner].set_visible(is_dock && !fullscreen);
-            }
+            self.update_preview(cursor);
+            self.update_tray(cursor);
+            self.show_corners();
         }
     }
 
@@ -472,11 +632,294 @@ impl Bar {
         &mut self.docks[index_of(&self.docks, hwnd)]
     }
 
+    /// Over a fullscreen app the corner docks only show when they're out, without
+    /// leaving a hint.
+    fn show_corners(&self) {
+        for corner in [CLOCK, WIDGETS] {
+            let dock = &self.docks[corner];
+            dock.set_visible(self.style == Style::Dock && (!self.fullscreen || dock.is_out()));
+        }
+        // The main one leaves the time behind, unless that's turned off.
+        if self.fullscreen && self.style == Style::Dock {
+            let main = &self.docks[MAIN];
+            main.set_visible(self.fullscreen_time || main.is_out());
+        }
+    }
+
+    fn animate(&mut self, hwnd: HWND) {
+        self.dock(hwnd).animate();
+        self.show_corners();
+    }
+
+    /// Brings out every dock, because the main one was called up.
+    fn open_all(&mut self, arrival_time: Duration) {
+        self.all_out = true;
+        self.docks.iter_mut().for_each(|dock| dock.open_early(arrival_time));
+        self.redraw_if_needed(); // before the corners appear, not after
+        self.show_corners();
+    }
+
+    fn toggle_tray(&mut self) {
+        if self.tray.open {
+            return self.tray.hide();
+        }
+        self.fill_tray();
+        self.draw_tray();
+        self.tray.reveal();
+        self.docks[CLOCK].set_hover(None); // the panel covers where its name would be
+    }
+
+    /// Takes over the current icons, keeping the pictures of those that didn't change.
+    fn fill_tray(&mut self) {
+        self.tray.changes = tray::changes();
+        let mut old = std::mem::take(&mut self.tray.icons);
+        self.tray.icons = tray::icons()
+            .into_iter()
+            .map(|icon| {
+                let same = old.iter().position(|old| {
+                    let is_same_picture = match (&old.icon.icon, &icon.icon) {
+                        (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
+                        _ => false,
+                    };
+                    is_same_picture && old.icon.is_same(&icon)
+                });
+                match same {
+                    Some(place) => PanelIcon { icon, ..old.swap_remove(place) },
+                    None => {
+                        let image = icon.icon.as_ref().and_then(|i| self.icons.convert(i.handle()).ok());
+                        PanelIcon { icon, image, bitmap: None }
+                    }
+                }
+            })
+            .collect();
+        self.tray.hover = self.tray.hover.filter(|index| *index < self.tray.icons.len());
+    }
+
+    fn draw_tray(&mut self) {
+        let Some(monitor) = self.monitor else { return };
+        let dpi = monitor.dpi as f32;
+        let mut dock = RECT::default();
+        let index = if self.style == Style::Bar { MAIN } else { CLOCK };
+        if unsafe { GetWindowRect(self.docks[index].hwnd, &mut dock) }.is_err() {
+            return;
+        }
+        let layout = self.layout(index, &monitor);
+        let pixels = |dips: f32| (dips * dpi / 96.0).round() as i32;
+        let right = (dock.left + pixels(layout.panel.right)).min(monitor.bounds.right - pixels(10.0));
+        self.tray.place(right, dock.top + pixels(layout.panel.top), dpi);
+        tray::set_position(self.tray.area);
+
+        let has_glass = self.transparency && self.tray.glass.is_some();
+        let glass = has_glass.then_some(self.glass_tint);
+        if self.renderer.draw_tray(&mut self.tray, dpi, glass).is_err() {
+            // They belong to a drawing surface that may be gone.
+            self.tray.icons.iter_mut().for_each(|icon| icon.bitmap = None);
+            return;
+        }
+        let TrayPanel { surface: Some(surface), area, hwnd, glass, .. } = &mut self.tray else { return };
+        let _ = surface.present(*hwnd, area.left, area.top, 1.0);
+        if let (Some(under), true) = (glass, has_glass) {
+            let _ = under.place(*area, DOCK_RADIUS * dpi / 96.0, 1.0);
+        }
+    }
+
+    /// Keeps the open panel up to date, and closes it after a click elsewhere.
+    fn update_tray(&mut self, cursor: POINT) {
+        // Asking also resets whether it was pressed since the last time.
+        let pressed = [VK_LBUTTON, VK_RBUTTON]
+            .map(|button| unsafe { GetAsyncKeyState(button.0 as i32) } != 0)
+            .contains(&true);
+        if !self.tray.open {
+            return;
+        }
+        let over = self.tray.contains(cursor);
+        // The button that opens and closes it does its own thing.
+        let under = unsafe { WindowFromPoint(cursor) };
+        let over_dock = self.docks.iter().any(|dock| dock.hwnd == under);
+        if pressed && !over && !over_dock {
+            return self.tray.hide();
+        }
+        let changed = self.tray.changes != tray::changes();
+        if changed {
+            self.fill_tray();
+        }
+        let left = !over && self.tray.hover.take().is_some();
+        if changed || left {
+            self.draw_tray();
+        }
+    }
+
+    fn tray_icon_at(&self, (x, y): (i32, i32)) -> Option<usize> {
+        let monitor = self.monitor?;
+        self.tray.icon_at(monitor.to_dips(x), monitor.to_dips(y))
+    }
+
+    fn tray_hovered(&mut self, at: (i32, i32)) {
+        let hover = self.tray_icon_at(at);
+        if let Some(icon) = hover.and_then(|index| self.tray.icons.get(index)) {
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                icon.icon.hover(cursor); // some apps update their name when they hear this
+            }
+        }
+        if self.tray.hover != hover {
+            self.tray.hover = hover;
+            self.draw_tray();
+        }
+    }
+
+    /// Goes to the app's window. With several, that's the one that was used last, or the
+    /// next one if the app is already in front.
+    fn task_clicked(&mut self, index: usize) {
+        let task = &self.tasks[index];
+        if let [window] = &task.windows[..] {
+            let hwnd = window.hwnd;
+            self.mute_preview();
+            return app_windows::toggle(hwnd);
+        }
+        let active = app_windows::active();
+        let place = task.windows.iter().position(|window| window.hwnd == active);
+        let next = match place {
+            Some(place) => task.windows[(place + 1) % task.windows.len()].hwnd,
+            None => task.front,
+        };
+        app_windows::activate(next);
+    }
+
+    /// Shows, moves or hides the preview, depending on where the mouse is.
+    fn update_preview(&mut self, cursor: POINT) {
+        let hovered = match self.docks[MAIN].hover {
+            Some(Item::Task(i)) => self.tasks.get(i).map(|task| task.app.clone()),
+            _ => None,
+        };
+        if hovered.as_ref() != self.preview_for.as_ref().map(|(app, _)| app) {
+            self.preview_for = hovered.clone().map(|app| (app, Instant::now()));
+        }
+        if hovered != self.preview_muted {
+            self.preview_muted = None;
+        }
+        let showing = self.preview.app().map(str::to_string);
+        match self.preview_for.clone() {
+            Some((app, since)) if self.preview_muted.is_none() => {
+                self.preview_wanted = Instant::now();
+                let is_new = showing.as_ref() != Some(&app);
+                if is_new && (showing.is_some() || since.elapsed() >= PREVIEW_DELAY) {
+                    self.show_preview(&app);
+                }
+            }
+            _ if self.preview.contains(cursor) => self.preview_wanted = Instant::now(),
+            _ => {
+                if showing.is_some() && self.preview_wanted.elapsed() >= PREVIEW_LINGER {
+                    self.hide_preview();
+                }
+            }
+        }
+
+        self.preview_mouse(cursor);
+        if self.preview.contains(cursor) {
+            let since = *self.in_preview.get_or_insert_with(Instant::now);
+            // After the first one, moving to another window shows it at once.
+            if self.preview.is_peeking() || since.elapsed() >= PEEK_DELAY {
+                let window = self.preview.hovered();
+                self.preview.peek(window);
+            }
+        } else {
+            self.in_preview = None;
+            self.preview.peek(None);
+        }
+    }
+
+    fn hide_preview(&mut self) {
+        self.preview.hide();
+        self.docks[MAIN].needs_redraw = true; // the name can be back
+    }
+
+    fn show_preview(&mut self, app: &str) {
+        let Some(monitor) = self.monitor else { return };
+        let layout = self.layout(MAIN, &monitor);
+        let Some(index) = self.tasks.iter().position(|task| task.app == app) else {
+            return self.hide_preview();
+        };
+        let Some((_, cell)) = layout.items.iter().find(|(item, _)| *item == Item::Task(index)) else {
+            return;
+        };
+        let mut dock = RECT::default();
+        if unsafe { GetWindowRect(self.docks[MAIN].hwnd, &mut dock) }.is_err() {
+            return;
+        }
+        let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0).round() as i32;
+        let center = dock.left + pixels(cell.center_x());
+        let top = dock.top + pixels(layout.panel.top);
+        let windows: Vec<HWND> = self.tasks[index].windows.iter().map(|window| window.hwnd).collect();
+        self.preview.aim_at(app, &windows, center, top, &monitor.bounds, monitor.dpi);
+        self.draw_preview(true);
+        self.docks[MAIN].needs_redraw = true; // without the name above the button
+    }
+
+    /// Draws the card, and with `reveal` also puts the preview on screen.
+    fn draw_preview(&mut self, reveal: bool) {
+        let (Some(monitor), Some(app)) = (self.monitor, self.preview.app()) else { return };
+        let Some(task) = self.tasks.iter_mut().find(|task| task.app == app) else { return };
+        let dpi = monitor.dpi as f32;
+        let preview = &mut self.preview;
+        let glass = (self.transparency && preview.glass.is_some()).then_some(self.glass_tint);
+        if self.renderer.draw_preview(preview, dpi, task, glass).is_err() {
+            return;
+        }
+        let area = preview.area;
+        if let Some(surface) = &preview.surface {
+            let _ = surface.present(preview.card(), area.left, area.top, 1.0);
+        }
+        if let (Some(under), true) = (&mut preview.glass, glass.is_some()) {
+            let _ = under.place(area, crate::preview::RADIUS * dpi / 96.0, 1.0);
+        }
+        if reveal {
+            preview.reveal();
+        }
+    }
+
+    fn preview_mouse(&mut self, cursor: POINT) {
+        let Some(monitor) = self.monitor else { return };
+        if self.preview.mouse_at(cursor, monitor.dpi) {
+            self.draw_preview(false);
+        }
+    }
+
+    fn preview_clicked(&mut self) {
+        if self.preview.over_close {
+            return self.close_previewed();
+        }
+        if let Some(hwnd) = self.preview.hovered() {
+            // First, so that there's no moment without it when it was shown at full size.
+            app_windows::toggle(hwnd);
+            self.preview.hide();
+        }
+    }
+
+    fn close_previewed(&mut self) {
+        if let Some(hwnd) = self.preview.hovered() {
+            self.preview.peek(None);
+            if self.preview.cells.len() == 1 {
+                self.preview.hide(); // otherwise the others stay
+            }
+            app_windows::close(hwnd);
+        }
+    }
+
+    /// Hides the preview until the mouse goes to another button.
+    fn mute_preview(&mut self) {
+        self.preview.hide();
+        self.preview_muted = self.preview_for.as_ref().map(|(app, _)| app.clone());
+        self.docks[MAIN].needs_redraw = true;
+    }
+
     fn any_out(&self) -> bool {
         self.docks.iter().any(Dock::is_out)
     }
 
     fn move_to(&mut self, monitor: Option<Monitor>) {
+        self.preview.hide();
+        self.tray.hide();
         self.docks.iter_mut().for_each(Dock::reset);
         self.monitor = monitor;
         self.redraw_all();
@@ -495,9 +938,21 @@ impl Bar {
         let below = |height: f32| (0.0..=height).contains(&at.up);
         let dock_height = |dock: &Layout| dock.height - dock.panel.top + SLACK;
 
+        self.all_out &= self.any_out() && !self.pinned;
+        if self.all_out {
+            // Anywhere along the bottom, to get from one dock to another.
+            let over_preview = self.preview.contains(cursor) || self.tray.open;
+            let along_bottom = self.win_held
+                || over_preview
+                || at.x.abs() <= monitor.width() / 2.0 && below(dock_height(&Layout::clock_dock()));
+            self.docks.iter_mut().for_each(|dock| dock.update(along_bottom));
+            return;
+        }
+
         let main = self.dock_layout(monitor);
         let main_wanted = if self.docks[MAIN].is_out() {
-            at.x.abs() <= main.panel.width() / 2.0 + SLACK && below(dock_height(&main))
+            self.preview.contains(cursor)
+                || at.x.abs() <= main.panel.width() / 2.0 + SLACK && below(dock_height(&main))
         } else {
             let at_hint = at.x.abs() <= HINT_ZONE.0 / 2.0 && below(HINT_ZONE.1);
             let at_edge = at.x.abs() <= main.panel.width() / 2.0 && below(EDGE_ZONE_HEIGHT);
@@ -505,6 +960,9 @@ impl Bar {
             (at_hint || at_edge) && !is_dragging() && !self.fullscreen
         };
 
+        if main_wanted && !self.pinned && !self.docks[MAIN].is_out() {
+            return self.open_all(Duration::ZERO);
+        }
         self.docks[MAIN].update(self.pinned || main_wanted);
 
         let half = monitor.width() / 2.0;
@@ -516,10 +974,41 @@ impl Bar {
                 |width: f32, height: f32| (0.0..=width).contains(&from_side) && below(height);
             let wanted = if self.docks[index].is_out() {
                 in_corner(dock.width + SLACK, dock_height(&dock))
+                    || index == CLOCK && self.tray.open
             } else {
                 in_corner(CORNER_ZONE.0, CORNER_ZONE.1) && !is_dragging() && !self.fullscreen
             };
             self.docks[index].update(self.pinned || wanted);
+        }
+    }
+
+    /// Brings out the docks while the Windows key is held on its own.
+    fn watch_win_key(&mut self) {
+        let is_down = |key: i32| unsafe { GetAsyncKeyState(key) } < 0;
+        if !is_down(VK_LWIN.0 as i32) && !is_down(VK_RWIN.0 as i32) {
+            self.win_since = None;
+            self.win_shortcut = false;
+            self.win_held = false;
+            return;
+        }
+        let since = *self.win_since.get_or_insert_with(Instant::now);
+        if self.win_held || self.win_shortcut {
+            return;
+        }
+        // Everything after the mouse buttons.
+        let is_other = |key: &i32| ![VK_LWIN.0 as i32, VK_RWIN.0 as i32].contains(key);
+        if (VK_BACK.0 as i32..=0xFE).filter(is_other).any(is_down) {
+            self.win_shortcut = true;
+            return;
+        }
+        let can_open = self.style == Style::Dock
+            && !self.pinned
+            && !self.menu_open
+            && !USING_WINDOWS_TASKBAR.get();
+        if can_open && since.elapsed() >= HOLD_TIME {
+            self.win_held = true;
+            press_keys(&[NO_KEY]);
+            self.open_all(Duration::ZERO);
         }
     }
 
@@ -555,18 +1044,35 @@ impl Bar {
             }
             self.pinned = false; // until the next tick finds out
             self.fullscreen = false;
-            self.docks[MAIN].open_early(ARRIVAL_TIME);
+            self.open_all(ARRIVAL_TIME);
         }
     }
 
-    fn switch_style(&mut self) {
-        self.style = match self.style {
-            Style::Dock => Style::Bar,
-            Style::Bar => Style::Dock,
-        };
-        settings::save_style(self.style);
-        self.docks.iter_mut().for_each(Dock::reset);
+    /// Takes over what was changed in the settings window.
+    fn reload(&mut self) {
+        let style = settings::load_style();
+        if style != self.style {
+            self.style = style;
+            self.docks.iter_mut().for_each(Dock::reset);
+        }
+        self.fullscreen_time = settings::fullscreen_time();
+        self.glass_tint = settings::glass_tint();
+        self.aim.min_speed = settings::aim_speed() as f32;
         self.redraw_all();
+    }
+
+    /// False if another app has it. The old one then stays.
+    fn set_hotkey(&mut self, hotkey: Hotkey) -> bool {
+        let hwnd = self.docks[MAIN].hwnd;
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), 1);
+            if register(hwnd, hotkey).is_ok() {
+                self.hotkey = hotkey;
+                return true;
+            }
+            let _ = register(hwnd, self.hotkey);
+        }
+        false
     }
 
     fn refresh_tasks(&mut self) {
@@ -574,23 +1080,41 @@ impl Bar {
         self.front_to_back = windows.iter().map(|(hwnd, _)| *hwnd).collect();
         let mut changed = false;
 
-        let before = self.tasks.len();
-        self.tasks.retain(|task| self.front_to_back.contains(&task.hwnd));
-        changed |= self.tasks.len() != before;
+        for task in &mut self.tasks {
+            let before = task.windows.len();
+            task.windows.retain(|window| self.front_to_back.contains(&window.hwnd));
+            changed |= task.windows.len() != before;
+        }
+        self.tasks.retain(|task| !task.windows.is_empty());
 
-        // Existing buttons keep their place; new windows go on the end.
+        // Existing buttons keep their place; new apps go on the end.
         for (hwnd, title) in windows {
-            match self.tasks.iter_mut().find(|task| task.hwnd == hwnd) {
-                Some(task) if task.title == title => {}
-                Some(task) => {
-                    task.title = title;
+            let known = self.tasks.iter_mut().flat_map(|task| &mut task.windows);
+            match known.into_iter().find(|window| window.hwnd == hwnd) {
+                Some(window) if window.title == title => {}
+                Some(window) => {
+                    window.title = title;
                     changed = true;
                 }
                 None => {
-                    let icon = self.icons.load(hwnd);
-                    self.tasks.push(Task { hwnd, title, icon, bitmap: None });
+                    let app = icons::app_of(hwnd);
+                    let window = Window { hwnd, title };
+                    match self.tasks.iter_mut().find(|task| task.app == app) {
+                        Some(task) => task.windows.push(window),
+                        None => {
+                            let (icon, windows) = (self.icons.load(hwnd), vec![window]);
+                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None });
+                        }
+                    }
                     changed = true;
                 }
+            }
+        }
+        for task in &mut self.tasks {
+            let front = self.front_to_back.iter().find(|hwnd| task.has(**hwnd));
+            if let Some(&front) = front.filter(|front| **front != task.front) {
+                task.front = front;
+                changed = true;
             }
         }
 
@@ -599,6 +1123,25 @@ impl Bar {
         self.active = active;
         if changed {
             self.docks[MAIN].needs_redraw = true;
+            // The preview may have to show more or fewer windows.
+            if let Some(app) = self.preview.app().map(str::to_string) {
+                let task = self.tasks.iter().find(|task| task.app == app);
+                let windows = task.into_iter().flat_map(|task| &task.windows);
+                if self.preview.is_about(windows.map(|window| window.hwnd)) {
+                    self.draw_preview(false);
+                } else {
+                    self.show_preview(&app);
+                }
+            }
+        }
+    }
+
+    /// Windows doesn't reliably say when the new colour is ready, so this just looks.
+    fn refresh_accent(&mut self) {
+        let accent = Accent::load();
+        if self.accent != accent {
+            self.accent = accent;
+            self.redraw_all();
         }
     }
 
@@ -643,7 +1186,9 @@ impl Bar {
             time: &self.time,
             date: &self.date,
             widgets: &self.widgets,
-            glass: self.transparency && dock.glass.is_some(),
+            accent: self.accent.color(),
+            previewing: self.preview.app().is_some(),
+            glass: (self.transparency && dock.glass.is_some()).then_some(self.glass_tint),
         };
         let (eased, hwnd) = (dock.eased(), dock.hwnd);
         let dpi = monitor.dpi as f32;
@@ -666,7 +1211,7 @@ impl Bar {
         };
         let _ = image.present(hwnd, x, y + slide, opacity);
 
-        let has_glass = view.glass && layout.kind == Kind::Dock;
+        let has_glass = view.glass.is_some() && layout.kind == Kind::Dock;
         if let Some(glass) = &mut dock.glass {
             let pixels = |dips: f32| (dips * dpi / 96.0).round() as i32;
             let panel = layout.panel;
@@ -708,16 +1253,22 @@ impl Bar {
         layout.hit(monitor.to_dips(x), monitor.to_dips(y))
     }
 
-    fn task_at(&self, hwnd: HWND, at: (i32, i32)) -> Option<HWND> {
-        match self.item_at(hwnd, at)? {
-            Item::Task(i) => Some(self.tasks[i].hwnd),
-            _ => None,
+    /// The windows of the app whose button is there.
+    fn windows_at(&self, hwnd: HWND, at: (i32, i32)) -> Vec<HWND> {
+        match self.item_at(hwnd, at) {
+            Some(Item::Task(i)) => self.tasks[i].windows.iter().map(|window| window.hwnd).collect(),
+            _ => Vec::new(),
         }
     }
 
     fn mouse_moved(&mut self, hwnd: HWND, at: (i32, i32)) {
         if self.style == Style::Dock && !self.fullscreen && !self.dock(hwnd).is_out() {
-            self.dock(hwnd).update(true); // touched the hint itself
+            // Touched the hint itself.
+            if index_of(&self.docks, hwnd) == MAIN {
+                self.open_all(Duration::ZERO);
+            } else {
+                self.dock(hwnd).update(true);
+            }
         }
         let item = self.item_at(hwnd, at);
         let dock = self.dock(hwnd);
@@ -727,7 +1278,7 @@ impl Bar {
 
     fn clicked(&mut self, hwnd: HWND, at: (i32, i32)) {
         if self.fullscreen && !self.dock(hwnd).is_out() {
-            self.dock(hwnd).update(true);
+            self.open_all(Duration::ZERO);
             return;
         }
         let item = self.item_at(hwnd, at);
@@ -736,7 +1287,8 @@ impl Bar {
         }
         match item {
             Some(Item::Start) => press_win(None),
-            Some(Item::QuickSettings) => press_win(Some(VK_A)),
+            Some(Item::Tray) => self.toggle_tray(),
+            Some(Item::QuickSettings) => panel::toggle("quick"),
             Some(Item::Clock) => press_win(Some(VK_N)),
             Some(Item::Cpu | Item::Memory) => open(w!("taskmgr.exe")),
             Some(Item::Weather) if self.widgets.weather == Weather::NoLocation => {
@@ -744,7 +1296,7 @@ impl Bar {
             }
             Some(Item::Weather) => panel::toggle("weather"),
             Some(Item::Widgets) => panel::toggle("widgets"),
-            Some(Item::Task(i)) => app_windows::toggle(self.tasks[i].hwnd),
+            Some(Item::Task(i)) => self.task_clicked(i),
             None => {}
         }
     }
@@ -775,17 +1327,23 @@ fn is_dragging() -> bool {
 
 /// Presses Win, or Win+key, to open the matching Windows panel.
 fn press_win(key: Option<VIRTUAL_KEY>) {
-    let input = |key: VIRTUAL_KEY, flags| INPUT {
+    press_keys(&[Some(VK_LWIN), key].into_iter().flatten().collect::<Vec<_>>());
+}
+
+/// Presses these together, and lets go in the opposite order.
+pub fn press_keys(keys: &[VIRTUAL_KEY]) {
+    let input = |key: VIRTUAL_KEY, up: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() },
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: if key == VK_LWIN { up | KEYEVENTF_EXTENDEDKEY } else { up },
+                ..Default::default()
+            },
         },
     };
-    let mut inputs = vec![input(VK_LWIN, KEYEVENTF_EXTENDEDKEY)];
-    if let Some(key) = key {
-        inputs.push(input(key, KEYBD_EVENT_FLAGS(0)));
-        inputs.push(input(key, KEYEVENTF_KEYUP));
-    }
-    inputs.push(input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    let down = keys.iter().map(|key| input(*key, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|key| input(*key, KEYEVENTF_KEYUP));
+    let inputs: Vec<INPUT> = down.chain(up).collect();
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }

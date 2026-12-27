@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
+    FindWindowExW, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
 };
 use windows::core::{PCWSTR, w};
 
@@ -74,12 +74,26 @@ fn set_auto_hide(on: bool) {
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut data) };
 }
 
+/// The Windows taskbar on the main monitor.
+pub fn main_window() -> Option<HWND> {
+    find().into_iter().next()
+}
+
+/// Only Explorer's own: `tray` has a window that looks like one of them.
 fn find() -> Vec<HWND> {
+    let process_of = |hwnd| {
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+        process
+    };
+    let explorer = process_of(unsafe { GetShellWindow() });
     let mut found = Vec::new();
     for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut last = None;
         while let Ok(hwnd) = unsafe { FindWindowExW(None, last, class, PCWSTR::null()) } {
-            found.push(hwnd);
+            if process_of(hwnd) == explorer {
+                found.push(hwnd);
+            }
             last = Some(hwnd);
         }
     }

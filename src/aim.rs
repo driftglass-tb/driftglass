@@ -8,9 +8,6 @@ use std::time::{Duration, Instant};
 const MEMORY: Duration = Duration::from_millis(60);
 /// How close to the bottom of the screen the mouse has to be.
 const REACH: f32 = 260.0;
-/// Slowest downward speed that opens the dock early, in DIPs per second.
-/// Raise it if the dock opens when you didn't mean it to.
-const MIN_SPEED: f32 = 2500.0;
 /// Height of the middle of the dock above the bottom of the screen.
 const TARGET_HEIGHT: f32 = 40.0;
 
@@ -21,12 +18,17 @@ pub struct Point {
     pub up: f32,
 }
 
-#[derive(Default)]
 pub struct Aim {
+    /// Slowest downward speed that opens the dock early, in DIPs per second.
+    pub min_speed: f32,
     trail: VecDeque<(Instant, Point)>,
 }
 
 impl Aim {
+    pub fn new(min_speed: u32) -> Self {
+        Self { min_speed: min_speed as f32, trail: VecDeque::new() }
+    }
+
     pub fn reset(&mut self) {
         self.trail.clear();
     }
@@ -43,7 +45,7 @@ impl Aim {
             return false;
         }
         let down_speed = (from.up - at.up) / seconds;
-        if down_speed < MIN_SPEED {
+        if down_speed < self.min_speed {
             return false;
         }
         // Where will it be when it's level with the dock?
@@ -60,7 +62,7 @@ mod tests {
     /// Moves in a straight line, a sample every 15 ms. Returns the height at
     /// which the dock would open.
     fn opens_at(from: (f32, f32), to: (f32, f32), ms: u64) -> Option<f32> {
-        let (mut aim, start) = (Aim::default(), Instant::now());
+        let (mut aim, start) = (Aim::new(2500), Instant::now());
         (0..=ms / 15).find_map(|i| {
             let t = (i * 15) as f32 / ms as f32;
             let at = Point { x: from.0 + (to.0 - from.0) * t, up: from.1 + (to.1 - from.1) * t };

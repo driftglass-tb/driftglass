@@ -6,6 +6,7 @@ const CLOCK_WIDTH: f32 = 92.0;
 
 const BAR_START_WIDTH: f32 = 48.0;
 const BAR_QUICK_WIDTH: f32 = 40.0;
+const BAR_TRAY_WIDTH: f32 = 32.0;
 const BAR_MAX_TASK_WIDTH: f32 = 180.0;
 
 const DOCK_CELL: f32 = 52.0;
@@ -16,6 +17,7 @@ const DOCK_MARGIN: f32 = 10.0;
 const DOCK_LABEL_SPACE: f32 = 38.0;
 /// Gap between a corner dock and the side of the screen, and between docks.
 const DOCK_GAP: f32 = 10.0;
+const DOCK_TRAY_WIDTH: f32 = 36.0;
 const METER_WIDTH: f32 = 78.0;
 const WEATHER_WIDTH: f32 = 112.0;
 /// Leaves room for a long name even when the dock itself is short.
@@ -55,7 +57,7 @@ impl Rect {
     pub fn center_y(&self) -> f32 {
         (self.top + self.bottom) / 2.0
     }
-    fn contains(&self, x: f32, y: f32) -> bool {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
 }
@@ -64,6 +66,8 @@ impl Rect {
 pub enum Item {
     Start,
     Task(usize),
+    /// Opens the panel with the tray icons.
+    Tray,
     QuickSettings,
     Clock,
     Cpu,
@@ -98,10 +102,16 @@ impl Layout {
         let start = cell(EDGE, BAR_START_WIDTH);
         let clock = cell(width - EDGE - CLOCK_WIDTH, CLOCK_WIDTH);
         let quick = cell(clock.left - BAR_QUICK_WIDTH, BAR_QUICK_WIDTH);
-        let space = quick.left - start.right;
+        let tray = cell(quick.left - BAR_TRAY_WIDTH, BAR_TRAY_WIDTH);
+        let space = tray.left - start.right;
         let task = shrink_to_fit(BAR_MAX_TASK_WIDTH, space, task_count);
 
-        let mut items = vec![(Item::Start, start), (Item::QuickSettings, quick), (Item::Clock, clock)];
+        let mut items = vec![
+            (Item::Start, start),
+            (Item::Tray, tray),
+            (Item::QuickSettings, quick),
+            (Item::Clock, clock),
+        ];
         items.extend((0..task_count).map(|i| {
             (Item::Task(i), cell(start.right + i as f32 * task, task))
         }));
@@ -132,18 +142,19 @@ impl Layout {
         Self { kind: Kind::Dock, width, height, panel, items }
     }
 
-    /// Quick settings and the clock. Sits in the bottom right corner.
+    /// The tray, quick settings and the clock. Sits in the bottom right corner.
     pub fn clock_dock() -> Self {
-        let panel_width = 2.0 * EDGE + DOCK_CELL + CLOCK_WIDTH;
+        let panel_width = 2.0 * EDGE + DOCK_TRAY_WIDTH + DOCK_CELL + CLOCK_WIDTH;
         let panel = Rect::new(0.0, DOCK_LABEL_SPACE, panel_width, DOCK_HEIGHT);
-        let quick = Rect::new(EDGE, panel.top, DOCK_CELL, DOCK_HEIGHT);
+        let tray = Rect::new(EDGE, panel.top, DOCK_TRAY_WIDTH, DOCK_HEIGHT);
+        let quick = Rect::new(tray.right, panel.top, DOCK_CELL, DOCK_HEIGHT);
         let clock = Rect::new(quick.right, panel.top, CLOCK_WIDTH, DOCK_HEIGHT);
         Self {
             kind: Kind::Dock,
             width: panel_width + DOCK_GAP,
             height: panel.bottom + DOCK_MARGIN,
             panel,
-            items: vec![(Item::QuickSettings, quick), (Item::Clock, clock)],
+            items: vec![(Item::Tray, tray), (Item::QuickSettings, quick), (Item::Clock, clock)],
         }
     }
 
@@ -225,7 +236,7 @@ mod tests {
     fn many_bar_tasks_shrink_instead_of_overlapping() {
         let bar = Layout::bar(1920.0, 48.0, 60);
         let last = rect_of(&bar, Item::Task(59));
-        assert!(last.right <= rect_of(&bar, Item::QuickSettings).left + 0.01);
+        assert!(last.right <= rect_of(&bar, Item::Tray).left + 0.01);
         assert!(last.width() < BAR_MAX_TASK_WIDTH);
     }
 

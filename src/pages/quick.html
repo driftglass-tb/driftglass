@@ -1,0 +1,453 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Quick settings</title>
+<style>
+/* common.css */
+  main { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 20px 20px 16px; overflow: visible; }
+  #scroll { flex: 1; min-height: 0; overflow: auto; } #scroll::-webkit-scrollbar { width: 6px; }
+  footer { display: flex; align-items: center; gap: 4px; padding: 6px 12px; min-height: 46px; background: #0000002e; border-top: 1px solid var(--line); flex: none; }
+  footer button { font-size: 12px; } footer .glyph { font: 14px "Segoe Fluent Icons"; margin-right: 7px; vertical-align: -2px; }
+  .card { gap: 9px; flex: none; padding: 12px 14px; }
+  .icon { font: 16px "Segoe Fluent Icons"; width: 32px; height: 32px; padding: 0; flex: none; }
+  h3 { font-size: 12px; font-weight: 600; margin: 0; color: var(--dim); }
+
+  input[type=range] { appearance: none; background: none; border: 0; padding: 0; height: 22px; flex: 1; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(90deg, var(--accent) var(--at, 0%), #ffffff33 var(--at, 0%)); }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%;
+    background: #fff; border: 4px solid var(--accent); }
+  input[type=range]:hover::-webkit-slider-thumb { border-width: 3px; }
+  .number { width: 34px; text-align: right; flex: none; }
+
+  .switch { display: flex; align-items: center; gap: 12px; cursor: pointer; } .switch > div { flex: 1; min-width: 0; }
+  .switch input { appearance: none; width: 38px; height: 20px; border-radius: 10px; padding: 0; background: #0000004d; border: 1px solid #ffffff80;
+    position: relative; cursor: pointer; transition: background .12s; flex: none; }
+  .switch input::before { content: ''; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .12s; }
+  .switch input:checked { background: var(--accent); border-color: var(--accent); } .switch input:checked::before { transform: translateX(18px); background: var(--on-accent); }
+  .note { font-size: 11.5px; color: var(--dim); }
+
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 12px; }
+  .tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; text-align: center; font-size: 12px; }
+  .tile > div { display: flex; height: 48px; border-radius: 6px; overflow: hidden; background: #ffffff17; border: 1px solid var(--line); }
+  .tile button { flex: 1; border-radius: 0; border: 0; background: none; font: 17px "Segoe Fluent Icons"; padding: 0; min-width: 0; }
+  .tile button:hover { background: #ffffff1c; } .tile button + button { flex: 0 0 34px; font-size: 10px; border-left: 1px solid var(--line); }
+  .tile.on > div { background: var(--accent); border-color: var(--accent); color: var(--on-accent); } .tile.on button + button { border-color: #00000030; }
+  .tile.on button:hover { background: #ffffff38; }
+
+  .playing { flex-direction: row; align-items: center; gap: 12px; padding: 10px; border-radius: 8px; }
+  .playing img { width: 52px; height: 52px; object-fit: cover; border-radius: 5px; flex: none; }
+  .more-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 2px 40px; } .more-list > button { text-align: left; background: none; padding: 6px 10px; }
+  .more-list > button:hover { background: var(--soft); } .more-list > button.on { background: var(--soft); box-shadow: inset 3px 0 var(--accent); }
+  .chevron.open { transform: rotate(90deg); } .chevron { font-size: 11px; transition: transform .12s; }
+  .title { display: flex; align-items: center; gap: 8px; min-height: 32px; margin: -6px 0 -2px -8px; } .title h1 { font-size: 15px; }
+  .list { display: flex; flex-direction: column; gap: 2px; max-height: 400px; overflow: auto; margin: 0 -8px; } .list::-webkit-scrollbar { width: 6px; }
+  .item { border-radius: 6px; flex: none; } .item:hover, .item.open { background: #ffffff12; }
+  .item > button { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; background: none; padding: 9px 10px; min-width: 0; }
+  .item > button i { font: 17px "Segoe Fluent Icons"; width: 20px; flex: none; text-align: center; } .item.on > button i { color: var(--accent); }
+  .item .inside { padding: 0 10px 11px 42px; display: flex; flex-direction: column; gap: 9px; } .item .inside .row { justify-content: flex-end; }
+  .item .inside input:not([type=checkbox]) { width: 100%; } .empty { padding: 26px 12px; text-align: center; color: var(--dim); }
+  .busy { height: 2px; border-radius: 1px; background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 0 / 40% 100% no-repeat; animation: busy 1.1s linear infinite; margin: -8px 0; }
+  @keyframes busy { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+  .line { height: 1px; background: var(--line); }
+  .keys { min-width: 104px; font-weight: 600; } .keys.wait { outline: 2px solid var(--accent); font-weight: 400; }
+</style>
+</head>
+<body>
+<div id="scroll"><main id="main"></main></div>
+<footer id="bar"></footer>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+/* common.js */
+
+/** Sends the latest value, one at a time, however fast they come. */
+function sender(send) {
+  let next, busy = false;
+  const push = async value => {
+    next = value;
+    if (busy) return;
+    busy = true;
+    while (next !== undefined) {
+      const now = next;
+      next = undefined;
+      try { await send(now); } catch (e) { toast(e.message); }
+    }
+    busy = false;
+  };
+  push.isBusy = () => busy;
+  return push;
+}
+
+/** A slider with `set(value)`. Isn't moved by updates while it's being used. */
+function slider({ min = 0, max = 100, label, change, text = v => String(v) }) {
+  const push = sender(change), number = h('span', { class: 'number dim' });
+  let held = false;
+  const paint = () => { input.style.setProperty('--at', `${100 * (input.value - min) / (max - min)}%`); number.textContent = text(+input.value); };
+  const input = h('input', { type: 'range', min, max, 'aria-label': label,
+    oninput: () => { paint(); push(+input.value); },
+    onpointerdown: () => { held = true; }, onpointerup: () => { held = false; }, onpointercancel: () => { held = false; },
+    onwheel: e => { e.preventDefault(); input.value = +input.value + (e.deltaY < 0 ? 1 : -1) * Math.max(1, Math.round((max - min) / 50)); paint(); push(+input.value); } });
+  paint();
+  return { input, number, set(value) { if (!held && !push.isBusy()) { input.value = value; paint(); } } };
+}
+
+const switchRow = (title, note, on, change) => h('label', { class: 'switch' },
+  h('div', {}, h('div', {}, title), note && h('div', { class: 'note' }, note)),
+  h('input', { type: 'checkbox', role: 'switch', checked: on, onchange: e => change(e.target.checked) }));
+const setOption = (name, value) => call('setOption', { name, value: +value });
+
+/** Things to stop when the view changes. */
+let stops = [];
+const poll = (ms, tick) => { stops.push(every(ms, tick)); };
+
+// ---------------------------------------------------------------- quick settings
+
+// Tiles switch something, and their arrow leads to one of our own pages (`page`) or
+// to Windows' settings (`more`). Those with `open` just do that instead.
+const TILES = {
+  wifi: { name: 'Wi-Fi', icon: '\uE701', page: 'wifi' },
+  bluetooth: { name: 'Bluetooth', icon: '\uE702', page: 'bluetooth' },
+  airplane: { name: 'Aeroplane mode', icon: '\uE709' },
+  night: { name: 'Night light', icon: '\uF08C', more: 'night-light' },
+  dark: { name: 'Dark mode', icon: '\uE793', more: 'dark-settings' },
+  microphone: { name: 'Microphone', icon: '\uE720', off: '\uF781', more: 'microphone-settings' },
+  hotspot: { name: 'Mobile hotspot', icon: '\uE88A', more: 'hotspot-settings' },
+  project: { name: 'Project', icon: '\uEBC6', open: () => show('project') },
+  cast: { name: 'Cast', icon: '\uEC15', open: () => call('press', { keys: 'cast' }) },
+  captions: { name: 'Live captions', icon: '\uED1F', open: () => call('press', { keys: 'captions' }) },
+  access: { name: 'Accessibility', icon: '\uE776', open: () => openApp('accessibility') },
+  vpn: { name: 'VPN', icon: '\uE705', open: () => openApp('vpn-settings') },
+};
+
+let lastTiles; // so that coming back to the tiles doesn't make them flicker
+function tiles() {
+  const grid = h('div', { class: 'tiles' });
+  let last;
+  const draw = now => {
+    const make = ([id, t]) => {
+      if (!t.open && now[id] === undefined) return null; // this PC doesn't have it
+      const on = !!now[id], name = id === 'wifi' && on && now.network || t.name;
+      const set = e => { e.currentTarget.disabled = true; call('setTile', { tile: id, value: +!on }).catch(error => toast(error.message)).then(() => { last = ''; return refresh(); }); };
+      const arrow = t.page ? () => show(t.page) : t.more && (() => openApp(t.more));
+      return h('div', { class: 'tile' + (on ? ' on' : '') }, h('div', {},
+        h('button', t.open ? { title: t.name, onclick: t.open } : { title: `${t.name} is ${on ? 'on' : 'off'}`, 'aria-pressed': String(on), 'aria-label': t.name, onclick: set }, on || !t.off ? t.icon : t.off),
+        arrow && h('button', { title: t.page ? `Manage ${t.name}` : `${t.name} settings`, onclick: arrow }, '\uE76C')),
+        h('span', { class: 'cut', title: name }, name));
+    };
+    grid.replaceChildren(...Object.entries(TILES).map(make).filter(Boolean));
+  };
+  const refresh = () => call('tiles').then(JSON.parse).then(now => {
+    battery(now);
+    lastTiles = now;
+    if (JSON.stringify(now) !== last) { last = JSON.stringify(now); draw(now); }
+  });
+  draw(lastTiles ?? { wifi: false, bluetooth: false, airplane: false, night: false, dark: true, microphone: true, hotspot: false }); // its size, until we know
+  poll(3000, () => refresh().catch(e => { if (!last) toast(e.message); }));
+  return grid;
+}
+
+function battery({ battery: percent, charging }) {
+  const text = percent === undefined ? '' : `${percent}%${charging ? ', charging' : ''}`;
+  if ($('battery')) $('battery').textContent = text;
+}
+
+/** A slider with an arrow that shows more under it. */
+function sliderRow(icon, level, more) {
+  const arrow = h('button', { class: 'plain icon chevron', 'aria-expanded': 'false', onclick: () => {
+    const open = arrow.classList.toggle('open');
+    more.hidden = !open; more.style.display = open ? '' : 'none';
+    arrow.setAttribute('aria-expanded', String(open));
+  } }, '\uE76C');
+  more.style.display = 'none';
+  return [h('div', { class: 'col', style: 'gap:4px' }, h('div', { class: 'row' }, icon, level.input, level.number, arrow), more), arrow];
+}
+
+/** `outputs` is a list to keep filled in, on the sound page. */
+function soundRow(outputs) {
+  const full = !!outputs;
+  let sound;
+  const mute = h('button', { class: 'plain icon', onclick: () => call('setMuted', { value: +!sound?.muted }).then(refresh, e => toast(e.message)) });
+  const level = slider({ label: 'Volume', change: v => call('setVolume', { value: v / 100 }) });
+  const row = h('div', { class: 'row' }, mute, level.input, level.number, full ? null : h('button', { class: 'plain icon chevron', title: 'Sound output and volume mixer', onclick: () => show('sound') }, '\uE76C'));
+  const refresh = () => call('sound').then(JSON.parse).then(now => {
+    const changed = JSON.stringify(now.outputs) !== JSON.stringify(sound?.outputs);
+    sound = now;
+    level.set(Math.round(now.volume * 100));
+    mute.textContent = now.muted || !now.volume ? '\uE74F' : now.volume < .34 ? '\uE993' : now.volume < .67 ? '\uE994' : '\uE995';
+    mute.title = now.muted ? 'Turn sound on' : 'Mute';
+    level.input.style.opacity = now.muted ? .5 : '';
+    if (changed) outputs?.replaceChildren(...now.outputs.map(o => h('div', { class: 'item' + (o.current ? ' on open' : '') }, h('button', { title: o.name, onclick: () => call('setOutput', { device: o.id }).then(refresh, e => toast(e.message)) }, h('i', {}, o.current ? '\uE73E' : '\uE7F5'), h('span', { class: 'cut' }, o.name)))));
+  });
+  poll(1000, () => refresh().catch(() => { row.style.display = 'none'; }));
+  return row;
+}
+
+function brightnessRow() {
+  const each = h('div', { class: 'more-list', style: 'gap:0' }), icon = h('span', { class: 'icon', style: 'display:grid;place-items:center' }, '\uE706');
+  let screens = [];
+  const set = (screen, value) => call('setBrightness', { screen, value });
+  const all = slider({ label: 'Brightness of every screen', change: value => { screens.forEach(s => s?.set(value)); return Promise.all(screens.map((s, i) => s && set(i, value))); } });
+  const [row, arrow] = sliderRow(icon, all, each);
+  arrow.title = 'Each screen';
+  call('brightness').then(JSON.parse).then(now => {
+    const known = now.filter(v => v !== null);
+    if (!known.length) return row.remove();
+    const names = { 1: ['Screen'], 2: ['Left', 'Right'], 3: ['Left', 'Middle', 'Right'] }[now.length] ?? now.map((_, i) => `Screen ${i + 1}`);
+    all.set(Math.round(known.reduce((a, b) => a + b) / known.length));
+    screens = now.map((value, i) => {
+      if (value === null) return null;
+      const one = slider({ label: `${names[i]} brightness`, change: v => set(i, v) });
+      one.set(value);
+      each.append(h('div', { class: 'row' }, h('span', { class: 'dim', style: 'width:46px' }, names[i]), one.input, one.number));
+      return one;
+    });
+    if (known.length < 2) arrow.style.visibility = 'hidden';
+  }, () => row.remove());
+  return row;
+}
+
+function playingCard() {
+  const title = h('div', { class: 'cut', style: 'font-weight:600' }), artist = h('div', { class: 'cut note' }), art = h('img', { alt: '' });
+  art.style.display = 'none';
+  const button = (name, icon, command) => h('button', { class: 'plain icon', title: name, onclick: () => call('media', { command }).then(() => setTimeout(refresh, 300), e => toast(e.message)) }, icon);
+  const previous = button('Previous', '\uE892', 'previous'), play = button('Play or pause', '\uE768', 'toggle'), next = button('Next', '\uE893', 'next');
+  const card = h('div', { class: 'card playing', style: 'display:none' }, art, h('div', { class: 'fill' }, title, artist), h('div', { class: 'row', style: 'gap:0' }, previous, play, next));
+  let last;
+  const refresh = () => call('playing').then(JSON.parse).then(now => {
+    card.style.display = now?.title ? '' : 'none';
+    if (!now) return;
+    title.textContent = title.title = now.title;
+    artist.textContent = now.artist;
+    play.textContent = now.playing ? '\uE769' : '\uE768';
+    previous.disabled = !now.canPrevious; next.disabled = !now.canNext;
+    if (last !== now.title + now.artist) {
+      last = now.title + now.artist;
+      const show = address => { art.style.display = address ? '' : 'none'; if (address) art.src = address; };
+      call('artwork').then(JSON.parse).then(show).catch(() => show(null));
+    }
+  });
+  poll(1000, () => refresh().catch(() => { card.style.display = 'none'; }));
+  return card;
+}
+
+// ---------------------------------------------------------------- pages behind the arrows
+
+const title = (name, ...extra) => h('div', { class: 'title' }, h('button', { class: 'plain icon', title: 'Back', onclick: () => show('quick') }, '\uE72B'), h('h1', { class: 'gap' }, name), ...extra);
+const more = (text, target) => $('bar').replaceChildren(h('button', { class: 'plain dim', onclick: () => openApp(target) }, `${text} ↗`));
+/** Turns Wi-Fi or Bluetooth on and off from its own page. */
+function tileSwitch(tile, changed) {
+  const input = h('input', { type: 'checkbox', role: 'switch', 'aria-label': TILES[tile].name, checked: !!lastTiles?.[tile], onchange: () => {
+    input.disabled = true;
+    call('setTile', { tile, value: +input.checked }).catch(e => { toast(e.message); input.checked = !input.checked; }).then(() => { input.disabled = false; if (lastTiles) lastTiles[tile] = input.checked; changed(); });
+  } });
+  return h('label', { class: 'switch' }, input);
+}
+/** A list where one item at a time is open. Isn't redrawn while something in it is being used. */
+function openList(draw) {
+  const list = h('div', { class: 'list' });
+  let items = [], open;
+  const redraw = () => list.replaceChildren(...items.map(item => {
+    const [head, inside, on] = draw(item, item.name === open);
+    return h('div', { class: 'item' + (on ? ' on' : '') + (item.name === open ? ' open' : '') },
+      h('button', { 'aria-expanded': String(item.name === open), onclick: () => { open = item.name === open ? undefined : item.name; redraw(); list.querySelector('.inside input:not([type=checkbox])')?.focus(); } }, ...head),
+      item.name === open && inside ? h('div', { class: 'inside' }, ...inside()) : '');
+  }));
+  return { list, close() { open = undefined; redraw(); },
+    set(now) { items = now; if (!list.querySelector('.inside input')?.matches(':focus') && !list.dataset.busy) redraw(); },
+    empty(text) { items = []; list.replaceChildren(h('div', { class: 'empty' }, text)); } };
+}
+/** Runs something slow from a button, showing that it's busy. */
+async function working(list, button, text, work) {
+  const old = button.textContent;
+  list.dataset.busy = 1; button.disabled = true; button.textContent = text;
+  try { await work(); return true; } catch (e) { toast(e.message); return false; }
+  finally { delete list.dataset.busy; button.disabled = false; button.textContent = old; }
+}
+
+function wifiPage() {
+  const bars = n => n.signal > 75 ? '\uE701' : n.signal > 50 ? '\uE874' : n.signal > 25 ? '\uE873' : '\uE872';
+  const busy = h('div', { class: 'busy' });
+  const networks = openList(n => [
+    [h('i', {}, bars(n)), h('div', { class: 'fill' }, h('div', { class: 'cut' }, n.name), h('div', { class: 'note' }, [n.connected && 'Connected', n.profile && !n.connected && 'Saved', n.secure ? 'Secured' : 'Open'].filter(Boolean).join(', ')))],
+    () => {
+      const forget = n.profile && h('button', { onclick: e => working(networks.list, e.currentTarget, 'Forgetting…', () => call('forget', { profile: n.profile })).then(() => { networks.close(); refresh(); }) }, 'Forget');
+      if (n.connected) return [h('div', { class: 'row' }, forget, h('button', { class: 'main', onclick: e => working(networks.list, e.currentTarget, 'Disconnecting…', () => call('disconnect')).then(() => { networks.close(); refresh(); }) }, 'Disconnect'))];
+      if (!n.supported) return [h('span', { class: 'note' }, 'This network needs more than a password, such as a work or school account.'), h('div', { class: 'row' }, h('button', { onclick: () => openApp('wifi-settings') }, 'Windows settings ↗'))];
+      const password = !n.profile && n.secure && h('input', { type: 'password', placeholder: 'Password', autocomplete: 'off', onkeydown: e => { if (e.key === 'Enter') go.click(); } });
+      const automatic = h('input', { type: 'checkbox', checked: true });
+      const go = h('button', { class: 'main', onclick: () => working(networks.list, go, 'Connecting…', () => call('connect', { name: n.name, password: password ? password.value : '', automatic: +automatic.checked })).then(ok => { if (ok) { networks.close(); refresh(); } }) }, 'Connect');
+      return [!n.secure && h('span', { class: 'note' }, 'Others may be able to see what you send over an open network.'), password,
+        !n.profile && h('label', { class: 'row dim', style: 'justify-content:flex-start' }, automatic, 'Connect automatically'), h('div', { class: 'row' }, forget, go)].filter(Boolean);
+    }, n.connected]);
+  let ticks = 0;
+  const refresh = () => {
+    if (lastTiles && !lastTiles.wifi) { busy.style.visibility = 'hidden'; networks.empty('Wi-Fi is off.'); return Promise.resolve(); }
+    const scan = ticks++ % 5 === 0;
+    if (ticks > 3) busy.style.visibility = 'hidden'; // still looking now and then, but not worth showing
+    return call('networks', { value: +scan }).then(JSON.parse).then(now => now.length ? networks.set(now) : networks.empty('No networks found yet.'),
+      e => networks.empty(h('div', { class: 'col', style: 'align-items:center' }, e.message, /location/.test(e.message) && h('button', { onclick: () => openApp('location-privacy') }, 'Location settings ↗') || '')));
+  };
+  networks.empty('Looking for networks…');
+  poll(2500, refresh);
+  more('More Wi-Fi settings', 'wifi-settings');
+  return [title('Wi-Fi', tileSwitch('wifi', () => { ticks = 0; busy.style.visibility = ''; refresh(); })), busy, networks.list];
+}
+
+function bluetoothPage() {
+  const busy = h('div', { class: 'busy' });
+  let adding = false, paired = [];
+  const devices = openList(d => [
+    [h('i', {}, d.audio ? '\uE7F6' : '\uE702'), h('div', { class: 'fill' }, h('div', { class: 'cut' }, d.name), h('div', { class: 'note' }, adding ? 'Not paired' : d.connected ? 'Connected' : 'Paired'))],
+    () => {
+      if (adding) return [h('div', { class: 'row' }, h('button', { class: 'main', onclick: e => working(devices.list, e.currentTarget, 'Pairing…', async () => {
+        await call('pair', { device: d.ids[0] });
+        toast(`${d.name} is paired.`);
+        setAdding(false);
+      }) }, 'Pair'))];
+      let sure = false;
+      const remove = h('button', { class: 'danger', onclick: () => {
+        if (!sure) { sure = true; remove.textContent = 'Remove it?'; return; }
+        working(devices.list, remove, 'Removing…', () => call('removeDevice', { devices: d.ids.join('\n') })).then(() => { devices.close(); refresh(); });
+      } }, 'Remove');
+      return [!d.audio && h('span', { class: 'note' }, 'It connects by itself when it’s on and close by.'), h('div', { class: 'row' }, remove,
+        d.audio && h('button', { class: 'main', onclick: e => working(devices.list, e.currentTarget, d.connected ? 'Disconnecting…' : 'Connecting…', async () => {
+          await call('connectDevice', { container: d.container, value: +!d.connected });
+          await new Promise(done => setTimeout(done, 2500));
+        }).then(() => { devices.close(); refresh(); }) }, d.connected ? 'Disconnect' : 'Connect'))].filter(Boolean);
+    }, d.connected]);
+  const refresh = () => {
+    if (lastTiles && !lastTiles.bluetooth) { busy.style.visibility = 'hidden'; devices.empty('Bluetooth is off.'); return Promise.resolve(); }
+    return call(adding ? 'nearby' : 'bluetooth').then(JSON.parse).then(now => {
+      if (!adding) { busy.style.visibility = 'hidden'; paired = now; }
+      const news = adding ? now.filter(d => !paired.some(p => p.name === d.name)) : now;
+      news.length ? devices.set(news) : devices.empty(adding ? 'Nothing found yet. Put the device in pairing mode.' : 'No devices yet.');
+    }).catch(e => devices.empty(e.message));
+  };
+  let looking = false;
+  const tick = async () => { if (looking) return; looking = true; const was = adding; await refresh(); looking = false; if (was !== adding) tick(); };
+  const add = h('button', { onclick: () => setAdding(!adding) }, 'Add a device');
+  const setAdding = on => { adding = on; add.textContent = on ? 'Show my devices' : 'Add a device'; busy.style.visibility = ''; devices.close(); devices.empty(on ? 'Looking for devices…' : 'Loading…'); if (!on) call('stopNearby'); tick(); };
+  devices.empty('Loading…');
+  poll(3000, tick);
+  stops.push(() => { if (adding) call('stopNearby'); });
+  more('More Bluetooth settings', 'bluetooth-settings');
+  return [title('Bluetooth', tileSwitch('bluetooth', () => { busy.style.visibility = ''; refresh(); })), busy, devices.list, h('div', { class: 'row' }, h('div', { class: 'gap' }), add)];
+}
+
+/** Questions while pairing. */
+window.onHostEvent = ({ event, kind, pin }) => {
+  if (event !== 'pairing') return;
+  document.querySelector('dialog')?.remove();
+  const reply = (yes, text) => { dialog.close(); if (kind !== 'show') call('answerPairing', { value: +yes, pin: text ?? '' }); };
+  const input = kind === 'enter' && h('input', { placeholder: 'PIN', onkeydown: e => { if (e.key === 'Enter') reply(true, input.value); } });
+  const dialog = h('dialog', { style: 'width:300px', oncancel: e => { e.preventDefault(); reply(false); }, onclose: () => { dialog.remove(); call('busy', { on: 0 }); } },
+    h('h2', {}, { match: 'Do the numbers match?', enter: 'Enter the device’s PIN', show: 'Type this on the device' }[kind]),
+    input || h('div', { style: 'font-size:32px;font-weight:300;text-align:center;letter-spacing:4px' }, pin),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, kind === 'show' ? h('button', { class: 'main', onclick: () => reply(true) }, 'OK')
+      : [h('button', { onclick: () => reply(false) }, 'Cancel'), h('button', { class: 'main', onclick: () => reply(true, input && input.value) }, kind === 'enter' ? 'Pair' : 'Yes')]));
+  document.body.append(dialog);
+  call('busy', { on: 1 }); // looking at the device's screen shouldn't close this
+  dialog.showModal();
+};
+
+function soundPage() {
+  const outputs = h('div', { class: 'list', style: 'max-height:230px' }), mixer = h('div', { class: 'col', style: 'gap:0' });
+  const levels = new Map();
+  poll(1500, () => call('mixer').then(JSON.parse).then(apps => {
+    for (const [name, { row }] of levels) if (!apps.some(a => a.app === name)) { row.remove(); levels.delete(name); }
+    for (const { app, volume } of apps) {
+      if (!levels.has(app)) {
+        const level = slider({ label: `${app} volume`, change: v => call('setAppVolume', { app, value: v / 100 }) });
+        const row = h('div', { class: 'row' }, h('span', { class: 'cut', style: 'width:96px;flex:none', title: app }, app[0].toUpperCase() + app.slice(1)), level.input, level.number);
+        levels.set(app, { level, row });
+        mixer.append(row);
+      }
+      levels.get(app).level.set(Math.round(volume * 100));
+    }
+    if (!apps.length) mixer.replaceChildren(h('span', { class: 'note' }, 'No apps are playing sound.')); else mixer.querySelector('.note')?.remove();
+  }).catch(() => {}));
+  more('More sound settings', 'sound-settings');
+  return [title('Sound'), soundRow(outputs), h('h3', {}, 'Output'), outputs, h('h3', {}, 'Volume mixer'), mixer];
+}
+
+function projectPage() {
+  const modes = [['internal', 'PC screen only', '\uE7F8'], ['clone', 'Duplicate', '\uE8C8'], ['extend', 'Extend', '\uE740'], ['external', 'Second screen only', '\uE7F4']];
+  more('More display settings', 'display-settings');
+  return [title('Project'), h('div', { class: 'list' }, modes.map(([mode, name, icon]) => h('div', { class: 'item' }, h('button', { onclick: () => call('project', { mode }).catch(e => toast(e.message)) }, h('i', {}, icon), name))))];
+}
+const PAGES = { wifi: wifiPage, bluetooth: bluetoothPage, sound: soundPage, project: projectPage };
+
+// ---------------------------------------------------------------- this app
+
+/** Records a new shortcut. */
+function shortcutRow(current) {
+  const button = h('button', { class: 'keys' }, current);
+  const stop = text => { button.classList.remove('wait'); button.textContent = current = text; };
+  button.addEventListener('click', () => { button.classList.add('wait'); button.textContent = 'Press keys…'; });
+  button.addEventListener('blur', () => stop(current));
+  button.addEventListener('keydown', e => {
+    if (!button.classList.contains('wait')) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === 'Escape') return stop(current);
+    if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return;
+    call('setHotkey', { modifiers: (e.altKey ? 1 : 0) + (e.ctrlKey ? 2 : 0) + (e.shiftKey ? 4 : 0), key: e.keyCode })
+      .then(stop, error => { toast(error.message); stop(current); });
+  });
+  return h('div', { class: 'row' }, h('div', { class: 'fill' }, 'Switch to the Windows taskbar', h('div', { class: 'note' }, 'Click, then press the new shortcut')), button);
+}
+
+function dockCards(options) {
+  // The slider goes from "only a quick flick" to "opens easily"; the option is a speed.
+  const SLOW = 1000, FAST = 5000;
+  const ease = slider({ label: 'How easily the dock opens', text: () => '', change: v => setOption('aimSpeed', Math.round(FAST - v / 100 * (FAST - SLOW))) });
+  ease.set(Math.round(100 * (FAST - options.aimSpeed) / (FAST - SLOW)));
+  const tint = slider({ min: 20, max: 95, label: 'Glass darkness', text: v => `${v}%`, change: v => {
+    document.documentElement.style.setProperty('--tint', `${v}%`);
+    return setOption('glassTint', v);
+  } });
+  tint.set(options.glassTint);
+  return [
+    h('div', { class: 'card' }, h('h3', {}, 'Docks'),
+      switchRow('Full-width bar', 'Always visible, and maximized apps make room', options.fullWidth, on => setOption('fullWidth', on)),
+      switchRow('Time over fullscreen apps', 'Turn off for games', options.fullscreenTime, on => setOption('fullscreenTime', on)),
+      switchRow('Start at login', '', options.login, on => setOption('login', on)),
+      switchRow('Alarm sound for timers', '', options.timerSound, on => setOption('timerSound', on)),
+      h('div', { class: 'line' }), shortcutRow(options.hotkey)),
+    h('div', { class: 'card' },
+      h('div', { class: 'col', style: 'gap:5px' }, h('div', {}, 'Opening the dock over a maximized app'), ease.input,
+        h('div', { class: 'row note' }, h('span', { class: 'gap' }, 'Only for a quick flick'), 'Opens easily')),
+      options.glass && h('div', { class: 'col', style: 'gap:5px' }, h('div', { class: 'row' }, h('span', { class: 'gap' }, 'Glass darkness'), tint.number), tint.input) || ''),
+  ];
+}
+
+// ---------------------------------------------------------------- views
+
+const glyph = text => h('span', { class: 'glyph' }, text);
+function show(view) {
+  stops.forEach(stop => stop());
+  stops = [];
+  if (!PAGES[view]) call('view', { view });
+  if (view === 'dock-settings') {
+    $('bar').replaceChildren(h('button', { class: 'plain', onclick: () => show('quick') }, glyph('\uE72B'), 'Quick settings'), h('div', { class: 'gap' }),
+      h('button', { class: 'plain dim', onclick: () => openApp('windows-settings') }, 'Windows settings ↗'));
+    return call('options').then(options => $('main').replaceChildren(h('h1', {}, 'Dock settings'), ...dockCards(options)));
+  }
+  if (PAGES[view]) return Promise.resolve($('main').replaceChildren(...PAGES[view]()));
+  $('bar').replaceChildren(h('span', { id: 'battery', class: 'dim', style: 'padding-left:8px' }),
+    h('button', { class: 'plain dim', title: 'For everything that isn’t here', onclick: () => openApp('quick-settings') }, 'Windows panel ↗'), h('div', { class: 'gap' }),
+    h('button', { class: 'plain', onclick: () => show('dock-settings') }, glyph('\uE713'), 'Dock settings'));
+  $('main').replaceChildren(playingCard(), tiles(), h('div', { class: 'col', style: 'gap:6px' }, brightnessRow(), soundRow()));
+  return Promise.resolve();
+}
+
+// The window is as tall as what's in it.
+const fit = () => call('resize', { height: Math.ceil($('main').offsetHeight + $('bar').offsetHeight + 2) });
+new ResizeObserver(fit).observe($('main'));
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog')) call('close'); });
+call('load').then(({ view }) => show(view)).then(() => call('ready'));
+</script>
+</body>
+</html>

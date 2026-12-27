@@ -1,6 +1,6 @@
 //! Monitors, and reserving space on them for the full-width bar.
 
-use crate::taskbar;
+use crate::{taskbar, tray};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -93,6 +93,6 @@ impl Reservation {
             rc,
             ..Default::default()
         };
-        unsafe { SHAppBarMessage(message, &mut data) };
+        tray::step_aside(|| unsafe { SHAppBarMessage(message, &mut data) });
     }
 }
