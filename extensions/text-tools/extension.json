@@ -2,7 +2,7 @@
   "name": "Text tools",
   "description": "Convert text, and make ids and passwords. Enter copies the result",
   "version": "1.0",
-  "author": "windows-task-bar",
+  "author": "Driftglass",
   "icon": "E8D2",
   "commands": [
     { "title": "Convert text", "keyword": "text", "words": "base64 url encode decode hash sha256 upper lower case count", "run": "text.ps1", "results": true },

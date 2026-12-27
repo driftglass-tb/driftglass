@@ -12,7 +12,7 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::UI::Shell::*;
 use windows::core::{HSTRING, PCWSTR};
 
-const ADDRESS: &str = "https://raw.githubusercontent.com/vlyth-exe/windows-task-bar/main/extensions";
+const ADDRESS: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions";
 const LIST: &str = "catalog.json";
 /// In the folder of what was installed from here: which files it got.
 const RECEIPT: &str = ".catalog";
@@ -47,7 +47,7 @@ impl Item {
 fn fetch(path: &str) -> Result<Vec<u8>, String> {
     // For trying out changes to the catalog before they're merged.
     #[cfg(debug_assertions)]
-    if let Some(folder) = std::env::var_os("TASKBAR_CATALOG") {
+    if let Some(folder) = std::env::var_os("DRIFTGLASS_CATALOG") {
         return std::fs::read(Path::new(&folder).join(path)).map_err(|error| error.to_string());
     }
     http::get_bytes(&format!("{ADDRESS}/{path}"))
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn installs_and_updates() {
-        let folder = std::env::temp_dir().join(format!("taskbar-app-catalog-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("driftglass-catalog-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let sum = |text: &str| sha256(text.as_bytes()).unwrap();
         let (old, new) = (r#"{"commands":[{"title":"a","copy":"1"}]}"#, r#"{"commands":[{"title":"b","copy":"2"}]}"#);
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn approved_programs_answer() {
         let commands: Vec<_> = extensions::all_in(&catalog()).into_iter().flat_map(|e| e.commands).collect();
-        for (typed, wanted) in [("kill taskbar_app", "Stop taskbar_app"), ("text aGk=", "hi"), ("new ", "-")] {
+        for (typed, wanted) in [("kill driftglass", "Stop driftglass"), ("text aGk=", "hi"), ("new ", "-")] {
             let found = extensions::asked(&commands, typed).unwrap().launches[0].results(|| true);
             assert!(found[0].title.to_lowercase().contains(&wanted.to_lowercase()), "{typed}: {:?}", found[0]);
         }

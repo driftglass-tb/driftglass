@@ -2,7 +2,7 @@
   "name": "Web searches",
   "description": "Search popular sites with a keyword",
   "version": "1.0",
-  "author": "windows-task-bar",
+  "author": "Driftglass",
   "icon": "E774",
   "commands": [
     { "title": "Search GitHub for {query}", "keyword": "gh", "words": "code repositories", "icon": "E943", "open": "https://github.com/search?q={query}" },

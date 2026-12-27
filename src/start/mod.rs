@@ -316,7 +316,7 @@ impl Menu {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: w!("TaskbarAppStart"),
+                lpszClassName: w!("DriftglassStart"),
                 ..Default::default()
             };
             RegisterClassW(&class);
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     #[ignore]
     fn extensions_answer_while_typing() {
-        let folder = std::env::temp_dir().join(format!("taskbar-app-menu-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("driftglass-menu-{}", std::process::id()));
         // Nothing else in the tests that's ignored needs this.
         unsafe { std::env::set_var("APPDATA", &folder) };
         extensions::create("Tools").unwrap();

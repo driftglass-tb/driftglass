@@ -541,7 +541,7 @@ function dockCards(options) {
     await show('dock-settings'); // with the new values
   };
   const exportFile = (data, filename) => {
-    const blob = new Blob([JSON.stringify({ format: 'taskbar-app-settings', version: 1, settings: data }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ format: 'driftglass-settings', version: 1, settings: data }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob), link = h('a', { href: url, download: filename });
     document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('Saved to your Downloads folder.');
@@ -569,7 +569,7 @@ function dockCards(options) {
         h('div', { class: 'profile-list' }, ...rows),
         nameRow('Name of a new profile', 'Save current', async name => saveProfiles({ ...saved, [name]: await capture() })),
         h('div', { class: 'settings-actions' },
-          h('button', { onclick: async () => exportFile(await capture(), 'taskbar-app-settings.json') }, 'Export settings'),
+          h('button', { onclick: async () => exportFile(await capture(), 'driftglass-settings.json') }, 'Export settings'),
           // Choosing a file takes the focus, which would close this.
           h('button', { onclick: () => call('busy', { on: 1 }).then(() => file.click()) }, 'Import settings'))));
     updateVisibility();
@@ -577,7 +577,7 @@ function dockCards(options) {
   const file = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none', oncancel: () => call('busy', { on: 0 }), onchange: async e => {
     call('busy', { on: 0 });
     const picked = e.target.files?.[0]; e.target.value = ''; if (!picked) return;
-    try { const document = JSON.parse(await picked.text()); if (document.format !== 'taskbar-app-settings' || document.version !== 1) throw Error('This settings file format is not supported.'); await apply(document.settings); toast('Settings imported'); }
+    try { const document = JSON.parse(await picked.text()); if (document.format !== 'driftglass-settings' || document.version !== 1) throw Error('This settings file format is not supported.'); await apply(document.settings); toast('Settings imported'); }
     catch (error) { toast(error.message || 'Could not import settings.'); }
   } });
   const render = () => {

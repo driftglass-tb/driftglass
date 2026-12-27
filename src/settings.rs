@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-const KEY: PCWSTR = w!("Software\\TaskbarApp");
+const KEY: PCWSTR = w!("Software\\Driftglass");
 /// Windows' own colour settings.
 const THEME: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");

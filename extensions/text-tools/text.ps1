@@ -1,7 +1,7 @@
 # Everything happens on this PC.
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$text = $env:TASKBAR_QUERY
+$text = $env:DRIFTGLASS_QUERY
 if (-not $text) { '[]'; exit }
 
 $utf8 = New-Object Text.UTF8Encoding $false, $true

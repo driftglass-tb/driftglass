@@ -195,7 +195,7 @@ mod tests {
     #[ignore]
     fn hands_an_app_its_instructions() {
         let id = "5d1c1d0e-8a53-4c0f-9d1b-7f3a52c4a001";
-        let key = HSTRING::from("Software\\Classes\\AppUserModelId\\TaskbarApp.Test");
+        let key = HSTRING::from("Software\\Classes\\AppUserModelId\\Driftglass.Test");
         let text = HSTRING::from(format!("{{{id}}}"));
         let (send, receive) = channel();
         let result = unsafe {
@@ -209,13 +209,13 @@ mod tests {
             let cookie = CoRegisterClassObject(&class, &factory, context, REGCLS_MULTIPLEUSE).unwrap();
 
             let launch = "chat=42&message=7".to_string();
-            let result = activate("TaskbarApp.Test", &Stored { launch, ..Default::default() });
+            let result = activate("Driftglass.Test", &Stored { launch, ..Default::default() });
             let _ = CoRevokeClassObject(cookie);
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &key);
             result
         };
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(receive.try_recv(), Ok(("TaskbarApp.Test".into(), "chat=42&message=7".into())));
+        assert_eq!(receive.try_recv(), Ok(("Driftglass.Test".into(), "chat=42&message=7".into())));
     }
 
     #[test]

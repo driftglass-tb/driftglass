@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 use windows_numerics::Vector2;
 
-const CLASS: PCWSTR = w!("TaskbarAppTimer");
+const CLASS: PCWSTR = w!("DriftglassTimer");
 
 /// Across, in DIPs.
 const SIZE: f32 = 180.0;

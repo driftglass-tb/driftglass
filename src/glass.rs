@@ -73,7 +73,7 @@ fn create_window() -> Result<HWND> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            lpszClassName: w!("TaskbarAppGlass"),
+            lpszClassName: w!("DriftglassGlass"),
             ..Default::default()
         };
         RegisterClassW(&class); // fails harmlessly after the first time
@@ -84,7 +84,7 @@ fn create_window() -> Result<HWND> {
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOREDIRECTIONBITMAP,
             class.lpszClassName,
-            w!("Taskbar App glass"),
+            w!("Driftglass glass"),
             WS_POPUP,
             0,
             0,

@@ -2,7 +2,7 @@
   "name": "Windows tools",
   "description": "The tools and folders that Windows hides away",
   "version": "1.0",
-  "author": "windows-task-bar",
+  "author": "Driftglass",
   "icon": "EC7A",
   "commands": [
     { "title": "Device Manager", "words": "drivers hardware", "icon": "E772", "open": "devmgmt.msc" },

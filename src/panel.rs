@@ -52,9 +52,9 @@ struct Kind {
 }
 
 static WIDGETS: Kind = Kind {
-    class: w!("TaskbarAppPanel"),
+    class: w!("DriftglassPanel"),
     title: w!("Widgets"),
-    mutex: w!("Local\\TaskbarAppPanel"),
+    mutex: w!("Local\\DriftglassPanel"),
     page: include_str!("pages/widgets.html"),
     views: &["widgets", "weather"],
     width: 764.0,
@@ -62,9 +62,9 @@ static WIDGETS: Kind = Kind {
     on_right: false,
 };
 static QUICK: Kind = Kind {
-    class: w!("TaskbarAppSettings"),
+    class: w!("DriftglassSettings"),
     title: w!("Quick settings"),
-    mutex: w!("Local\\TaskbarAppSettings"),
+    mutex: w!("Local\\DriftglassSettings"),
     page: include_str!("pages/quick.html"),
     views: &["quick", "dock-settings", "notifications"],
     width: 364.0,
@@ -739,7 +739,7 @@ fn open(target: &str) -> Result<String, String> {
 
 fn data_folder(variable: &str) -> std::io::Result<PathBuf> {
     let base = std::env::var_os(variable).ok_or(std::io::ErrorKind::NotFound)?;
-    let folder = PathBuf::from(base).join("TaskbarApp");
+    let folder = PathBuf::from(base).join("Driftglass");
     std::fs::create_dir_all(&folder)?;
     Ok(folder)
 }

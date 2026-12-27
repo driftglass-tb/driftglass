@@ -21,7 +21,7 @@ everyone sees, so merging something is approving it.
 To see it in the app first, point a debug build at your copy of this folder:
 
 ```powershell
-$env:TASKBAR_CATALOG = "$PWD\extensions"; cargo run -- --panel dock-settings
+$env:DRIFTGLASS_CATALOG = "$PWD\extensions"; cargo run -- --panel dock-settings
 ```
 
 **To change one**, raise its `version` and do the same from step 3. Users then see **Update**.
@@ -33,7 +33,7 @@ Updates replace an extension's files and leave anything else in its folder alone
 - Scripts are readable, and do what the description says. Programs (`.exe`) need a very good
   reason, and their source.
 - It doesn't download code, collect anything, or ask for administrator rights without saying so.
-- What was typed comes from `TASKBAR_QUERY`, and is never run as code.
+- What was typed comes from `DRIFTGLASS_QUERY`, and is never run as code.
 - At most 20 files of up to 1 MB each, without folders inside.
 
 ## Reviewing

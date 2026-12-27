@@ -49,7 +49,7 @@ impl TrayPanel {
                 lpfnWndProc: proc,
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: w!("TaskbarAppTray"),
+                lpszClassName: w!("DriftglassTray"),
                 ..Default::default()
             };
             RegisterClassW(&class);

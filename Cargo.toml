@@ -1,10 +1,10 @@
 [package]
-name = "taskbar-app"
+name = "driftglass"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/vlyth-exe/windows-task-bar"
+repository = "https://github.com/driftglass-tb/driftglass"
 
 [dependencies]
 webview2-com = "0.39.1"

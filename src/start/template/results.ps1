@@ -1,9 +1,9 @@
-# Runs while you type after the keyword. What was typed is in $env:TASKBAR_QUERY.
+# Runs while you type after the keyword. What was typed is in $env:DRIFTGLASS_QUERY.
 # Print the results as JSON: a list with a title, and what each one does.
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 $found = Get-Process |
-    Where-Object { $_.ProcessName -like "*$env:TASKBAR_QUERY*" } |
+    Where-Object { $_.ProcessName -like "*$env:DRIFTGLASS_QUERY*" } |
     Sort-Object WorkingSet64 -Descending |
     Select-Object -First 20 |
     ForEach-Object {

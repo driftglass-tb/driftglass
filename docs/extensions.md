@@ -7,7 +7,7 @@ any scripts or programs it needs. There's nothing to compile or install.
 **Create**. That makes a working example and opens its folder:
 
 ```
-%APPDATA%\TaskbarApp\extensions\
+%APPDATA%\Driftglass\extensions\
   my-extension\
     extension.json
     results.ps1
@@ -72,7 +72,7 @@ folder. Commands can be pinned with a right-click, like apps.
 
 With `"results": true`, the program runs while you type after the keyword, and what it
 prints becomes the list. It can be written in anything. What was typed is in the environment
-variable `TASKBAR_QUERY`, which is safer in scripts than `{query}` in the arguments, because
+variable `DRIFTGLASS_QUERY`, which is safer in scripts than `{query}` in the arguments, because
 it's never mistaken for code or an option.
 
 It prints JSON as UTF-8: a list, or an object with a list called `results`. Each result has a
@@ -84,7 +84,7 @@ filled in.
 # "run": "python.exe", "arguments": ["dice.py"], "keyword": "roll", "results": true
 import json, os, random
 
-sides = int(os.environ["TASKBAR_QUERY"] or 6)
+sides = int(os.environ["DRIFTGLASS_QUERY"] or 6)
 print(json.dumps([{"title": str(random.randint(1, sides)), "detail": f"1 to {sides}"}]))
 ```
 

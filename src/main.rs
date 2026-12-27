@@ -17,6 +17,7 @@ mod peek;
 mod pomodoro;
 mod preview;
 mod quick;
+mod renamed;
 mod render;
 mod settings;
 mod start;
@@ -48,7 +49,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // Manual rescue if the Windows taskbar is ever left hidden.
-        ["--restore"] => taskbar::show(),
+        ["--restore"] => {
+            if !renamed::is_old_running() {
+                renamed::take_over(); // it knows how the taskbar was
+            }
+            taskbar::show();
+        }
         ["--watchdog", pid] => watchdog::run(pid.parse().unwrap_or(0)),
         // The widgets panel or the settings window, opened by the dock.
         ["--panel", view] => {
@@ -73,18 +79,23 @@ fn main() {
 }
 
 fn show_error(text: &str) {
-    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Taskbar App"), MB_ICONERROR) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Driftglass"), MB_ICONERROR) };
 }
 
 fn run() -> AnyResult<()> {
     unsafe {
         // The handle is kept until the process exits.
-        let _mutex = CreateMutexW(None, true, w!("Local\\TaskbarApp"))?;
+        let _mutex = CreateMutexW(None, true, w!("Local\\Driftglass"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             std::process::exit(0); // leave the running copy alone
         }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
+    if renamed::is_old_running() {
+        show_error("The old version, taskbar-app, is still running. Right-click a dock and choose Exit, then start Driftglass again.");
+        std::process::exit(0); // without touching the taskbar, which that one has hidden
+    }
+    renamed::take_over();
     let hwnd = bar::create()?;
 
     // Nothing is hidden until this is running.

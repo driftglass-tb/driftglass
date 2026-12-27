@@ -1,9 +1,9 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# windows-task-bar
+# Driftglass
 
-A lightweight replacement for the Windows 11 taskbar, Start menu, quick settings,
-notification pane and widgets, written in Rust and plain Win32.
+**A lighter desktop for Windows 11.** It replaces the taskbar, Start menu, quick settings,
+notification pane and widgets, and is written in Rust and plain Win32.
 
 ![Three floating docks, with the widgets panel and the notifications open](docs/overview.png)
 
@@ -34,8 +34,8 @@ notification pane and widgets, written in Rust and plain Win32.
 
 ## Install
 
-Download `taskbar-app.exe` from the
-[latest release](https://github.com/vlyth-exe/windows-task-bar/releases/latest), put it in a
+Download `driftglass.exe` from the
+[latest release](https://github.com/driftglass-tb/driftglass/releases/latest), put it in a
 folder where it can stay, and run it. There's no installer, and it needs Windows 11 on an
 ordinary (x64) PC.
 
@@ -49,10 +49,10 @@ of the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp
 which Rust needs on Windows.
 
 ```powershell
-git clone https://github.com/vlyth-exe/windows-task-bar
-cd windows-task-bar
+git clone https://github.com/driftglass-tb/driftglass
+cd driftglass
 cargo build --release
-.\target\release\taskbar-app.exe
+.\target\release\driftglass.exe
 ```
 
 ### Start, stop and remove
@@ -62,11 +62,14 @@ To start it with Windows, right-click a dock, choose **Dock settings** and turn 
 
 **To go back**, press **Ctrl+Alt+B** for the Windows taskbar, or right-click a dock and choose
 **Exit**. If the app ever crashes, a second small process brings the taskbar back. If it's
-still hidden after that, run `taskbar-app.exe --restore`.
+still hidden after that, run `driftglass.exe --restore`.
 
 **To remove it**, turn off **Start at login**, exit, and delete the file. Its settings are
-in the registry under `HKEY_CURRENT_USER\Software\TaskbarApp`, and its files in
-`%APPDATA%\TaskbarApp` and `%LOCALAPPDATA%\TaskbarApp`.
+in the registry under `HKEY_CURRENT_USER\Software\Driftglass`, and its files in
+`%APPDATA%\Driftglass` and `%LOCALAPPDATA%\Driftglass`.
+
+**If you used it as windows-task-bar**, exit that version, start `driftglass.exe`, and delete
+`taskbar-app.exe`. Your settings, pins and widgets come along.
 
 ## Docks
 
@@ -139,7 +142,7 @@ Ctrl+Shift+Enter runs an app or command as administrator.
 
 While an app that runs as administrator has focus, Windows doesn't let us see the keys, so
 the Windows key opens the start menu in Windows. Pins are kept in
-`%APPDATA%\TaskbarApp\start.txt`.
+`%APPDATA%\Driftglass\start.txt`.
 
 ### Extensions
 
@@ -210,7 +213,7 @@ With the keyboard, use the arrow keys, Enter and Delete.
   one value per widget.
   The CSS variables `--accent` and `--on-accent` follow the accent colour in Windows.
 - **Export** and **Import** share a widget as a file.
-- Everything is stored in `%APPDATA%\TaskbarApp\widgets.json`.
+- Everything is stored in `%APPDATA%\Driftglass\widgets.json`.
 - The panel needs WebView2, which comes with Windows 11.
 
 ## Privacy

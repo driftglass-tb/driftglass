@@ -75,7 +75,7 @@ pub struct Launch {
 // ---------------------------------------------------------------- finding them
 
 pub fn folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("TaskbarApp\\extensions"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Driftglass\\extensions"))
 }
 
 /// Every extension there is, by name.
@@ -433,7 +433,7 @@ impl Launch {
         if is_script {
             process.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &self.program]);
         }
-        process.args(&self.arguments).current_dir(&self.folder).env("TASKBAR_QUERY", &self.query);
+        process.args(&self.arguments).current_dir(&self.folder).env("DRIFTGLASS_QUERY", &self.query);
         process.creation_flags(if self.console { 0 } else { CREATE_NO_WINDOW });
         process
     }
@@ -566,7 +566,7 @@ mod tests {
     struct Folder(PathBuf);
     impl Folder {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("taskbar-app-{name}-{}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("driftglass-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }

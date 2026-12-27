@@ -4,10 +4,27 @@ use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const NAME: PCWSTR = w!("TaskbarApp");
+const NAME: PCWSTR = w!("Driftglass");
+
+/// From before this app was renamed.
+const OLD_NAME: PCWSTR = w!("TaskbarApp");
+
+/// Starts this one at login instead of the old one.
+pub fn take_over() {
+    if has(OLD_NAME) {
+        if !is_enabled() {
+            toggle();
+        }
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, OLD_NAME) };
+    }
+}
 
 pub fn is_enabled() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, NAME, RRF_RT_REG_SZ, None, None, None) }.is_ok()
+    has(NAME)
+}
+
+fn has(name: PCWSTR) -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, name, RRF_RT_REG_SZ, None, None, None) }.is_ok()
 }
 
 pub fn toggle() {

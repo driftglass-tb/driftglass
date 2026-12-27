@@ -80,7 +80,7 @@ impl Preview {
                 hInstance: GetModuleHandleW(None)?.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-                lpszClassName: w!("TaskbarAppPreview"),
+                lpszClassName: w!("DriftglassPreview"),
                 ..Default::default()
             };
             RegisterClassW(&class);
@@ -292,7 +292,7 @@ fn create_window(is_card: bool, owner: Option<HWND>) -> Result<HWND> {
         let title = if is_card { w!("Preview") } else { w!("Preview picture") };
         let extra = if is_card { WS_EX_LAYERED } else { WINDOW_EX_STYLE(0) };
         let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extra;
-        let class = w!("TaskbarAppPreview");
+        let class = w!("DriftglassPreview");
         let hwnd = CreateWindowExW(style, class, title, WS_POPUP, 0, 0, 0, 0, owner, None, instance, None)?;
         peek::exempt(hwnd);
         if !is_card {

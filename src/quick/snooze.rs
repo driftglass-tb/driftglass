@@ -17,7 +17,8 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Registry::*;
 use windows::core::{Error, HSTRING, Result, w};
 
-/// What Windows knows us by.
+/// What Windows knows us by. Still the old name of this app, because Windows has
+/// notifications waiting under it.
 pub const APP: &str = "TaskbarApp.Snoozed";
 /// In front of the original app and its instructions, when there's no link.
 const PREFIX: &str = "snoozed|";
@@ -102,7 +103,7 @@ pub fn snooze(app: &str, name: &str, texts: &[String], stored: &Stored, until: i
 
 fn pictures() -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").ok_or(E_FAIL)?;
-    let folder = PathBuf::from(base).join("TaskbarApp").join("Snoozed");
+    let folder = PathBuf::from(base).join("Driftglass").join("Snoozed");
     std::fs::create_dir_all(&folder).map_err(|_| E_FAIL)?;
     // Only ours are in there.
     for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {

@@ -203,7 +203,7 @@ pub fn start() {
         let created = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.lpszClassName,
-            w!("Taskbar App tray"),
+            w!("Driftglass tray"),
             WS_POPUP,
             0,
             0,

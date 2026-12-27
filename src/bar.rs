@@ -76,11 +76,11 @@ const MENU_EXIT: i32 = 4;
 const WM_RELOAD: u32 = WM_APP + 1;
 /// From the settings window: use this shortcut. Answers 1 if that worked.
 const WM_SET_HOTKEY: u32 = WM_APP + 2;
-const TITLE: PCWSTR = w!("Taskbar App");
+const TITLE: PCWSTR = w!("Driftglass");
 
 /// Tells the running docks to read their settings again.
 pub fn reload() {
-    if let Ok(hwnd) = unsafe { FindWindowW(w!("TaskbarAppBar"), TITLE) } {
+    if let Ok(hwnd) = unsafe { FindWindowW(w!("DriftglassBar"), TITLE) } {
         let _ = unsafe { PostMessageW(Some(hwnd), WM_RELOAD, WPARAM(0), LPARAM(0)) };
     }
 }
@@ -89,7 +89,7 @@ pub fn reload() {
 pub fn change_hotkey(hotkey: Hotkey) -> bool {
     let mut worked = 0;
     unsafe {
-        let Ok(hwnd) = FindWindowW(w!("TaskbarAppBar"), TITLE) else { return false };
+        let Ok(hwnd) = FindWindowW(w!("DriftglassBar"), TITLE) else { return false };
         let (modifiers, key) = (WPARAM(hotkey.modifiers.0 as usize), LPARAM(hotkey.key as isize));
         let result = Some(&raw mut worked);
         SendMessageTimeoutW(hwnd, WM_SET_HOTKEY, modifiers, key, SMTO_ABORTIFHUNG, 1000, result);
@@ -209,7 +209,7 @@ pub fn create() -> AnyResult<HWND> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("TaskbarAppBar"),
+            lpszClassName: w!("DriftglassBar"),
             ..Default::default()
         };
         RegisterClassW(&class);
@@ -235,8 +235,8 @@ pub fn create() -> AnyResult<HWND> {
         };
         let docks = [
             new_dock(TITLE)?,
-            new_dock(w!("Taskbar App clock"))?,
-            new_dock(w!("Taskbar App widgets"))?,
+            new_dock(w!("Driftglass clock"))?,
+            new_dock(w!("Driftglass widgets"))?,
         ];
         let hwnd = docks[MAIN].hwnd;
         let hotkey = Hotkey::load();

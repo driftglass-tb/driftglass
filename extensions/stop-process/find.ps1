@@ -2,7 +2,7 @@
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 $session = (Get-Process -Id $PID).SessionId
-$query = [WildcardPattern]::Escape($env:TASKBAR_QUERY)
+$query = [WildcardPattern]::Escape($env:DRIFTGLASS_QUERY)
 $found = Get-Process |
     Where-Object { $_.SessionId -eq $session -and $_.Id -ne $PID -and
         ($_.ProcessName -like "*$query*" -or $_.MainWindowTitle -like "*$query*") } |

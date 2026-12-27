@@ -65,7 +65,7 @@ impl Memory {
 }
 
 fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("TaskbarApp\\start.txt"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Driftglass\\start.txt"))
 }
 
 #[cfg(test)]
