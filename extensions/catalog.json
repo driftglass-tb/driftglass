@@ -76,17 +76,17 @@
       "id": "claude-codex-usage",
       "name": "Claude & Codex usage",
       "description": "Show Claude Code and Codex usage limits in Widgets; requires Node.js 18 or newer",
-      "version": "1.0",
+      "version": "1.1",
       "author": "Driftglass",
       "runsPrograms": true,
       "commands": [
-        { "title": "Add Claude & Codex usage widget", "keyword": "usage" },
-        { "title": "Enable Claude Code usage data", "keyword": "claudeusage" },
-        { "title": "Disable Claude Code usage data", "keyword": "claudeusageoff" }
+        { "title": "Claude usage limits widget" },
+        { "title": "Set up Claude Code status line" },
+        { "title": "Remove Claude Code status line" }
       ],
       "files": [
         { "name": "claude-statusline.mjs", "sha256": "275875bcdd3bffca07a237a2d0bf6bbb036f07699d7511bc6735443f9462fabd" },
-        { "name": "extension.json", "sha256": "938a64c8dd1907501ed1ba4ad965742fd5952e22b103c5421e482814b15a2e98" },
+        { "name": "extension.json", "sha256": "7a565bc657fc60c424d4c5570a3a43cdb390f20a848e7ac55926cae5396ca7ae" },
         { "name": "install-claude-statusline.ps1", "sha256": "a1e5fd042bb6d5f75be098ded343af09d7a9124a3f60d9724e4ee9a3f7f073c1" },
         { "name": "install.ps1", "sha256": "6cdb45abfc2225800c85f8dc45ea5c370ec93687ea4cc7ee6ae350a119a1eef3" },
         { "name": "server.mjs", "sha256": "cbb8e9a2d8f18b1462fcda7288080ecd35658753a384c8039b50ff83a70a2e11" },
