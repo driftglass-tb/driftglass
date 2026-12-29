@@ -434,7 +434,12 @@ function nameRow(placeholder, action, run) {
 function extensionsCard(changed) {
   const list = h('div', { class: 'col', style: 'gap:12px' });
   const folder = id => call('openExtension', { extension: id }).catch(e => toast(e.message));
-  const turn = (extension, on) => call('setExtension', { extension, on: +on }).catch(e => { toast(e.message); return draw(); });
+  const turn = (extension, on) => call('setExtension', { extension, on: +on }).then(draw, e => { toast(e.message); return draw(); });
+  const choose = (extension, setting, on) => call('setExtensionSetting', { extension, setting, on: +on }).catch(e => { toast(e.message); return draw(); });
+  /** Its extra features. They do nothing while the extension is off. */
+  const extras = x => x.enabled ? x.settings.map(s => h('label', { class: 'switch', style: 'padding-left:14px' },
+    h('div', {}, s.title, s.detail && h('div', { class: 'note' }, s.detail)),
+    h('input', { type: 'checkbox', role: 'switch', 'aria-label': `${x.name}: ${s.title}`, checked: s.on, onchange: e => choose(x.id, s.id, e.target.checked) }))) : [];
   const about = x => [x.description, x.commands.map(c => c.keyword ? `${c.keyword} – ${c.title.replace('{query}', '…')}` : c.title).join(' · '),
     x.runsPrograms && 'Runs programs on this PC'].filter(Boolean);
   const draw = () => call('extensions').then(found => {
@@ -443,7 +448,7 @@ function extensionsCard(changed) {
         h('button', { class: 'plain dim', title: `Open the folder of ${x.name}`, onclick: e => { e.preventDefault(); folder(x.id); } }, 'Edit'),
         h('button', { class: 'plain dim', title: `Move ${x.name} to the Recycle Bin`, onclick: e => { e.preventDefault(); remove(x); } }, 'Remove'),
         h('input', { type: 'checkbox', role: 'switch', 'aria-label': x.name, checked: x.enabled, onchange: e => turn(x.id, e.target.checked) })),
-      about(x).map(line => h('div', { class: 'note' }, line)), x.errors.map(error => h('div', { class: 'note', style: 'color:var(--bad)' }, error)))));
+      about(x).map(line => h('div', { class: 'note' }, line)), x.errors.map(error => h('div', { class: 'note', style: 'color:var(--bad)' }, error)), extras(x))));
     if (!found.length) list.replaceChildren(h('div', { class: 'note' }, 'None yet. Find one in the catalog, or make your own.'));
     changed();
   }).catch(e => toast(e.message));

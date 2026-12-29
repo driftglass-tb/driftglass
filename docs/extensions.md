@@ -58,6 +58,7 @@ The rest is optional:
 | `keyword` | One word. Typing it and a space passes on what comes after |
 | `icon` | The code of a [Segoe Fluent icon](https://learn.microsoft.com/windows/apps/design/style/segoe-fluent-icons-font), such as `E774`, or an `.ico` or `.exe` in the folder |
 | `results` | With `run` and a `keyword`: the program answers with results. See below |
+| `when` | The `id` of a setting. The command is only there while that's on |
 
 These are filled in:
 
@@ -67,6 +68,29 @@ These are filled in:
 
 Files in the extension's folder can be named without their path, and programs start in that
 folder. Commands can be pinned with a right-click, like apps.
+
+A command with the keyword `??` comes before the usual web search, which stays below it.
+It works without a space too, like `??` itself.
+
+## Settings
+
+Extra features can have a switch, which shows under the extension in the settings:
+
+```json
+{
+  "settings": [
+    { "id": "web", "title": "Summarize the web with ??", "detail": "Sends what you type to example.com" }
+  ],
+  "commands": [
+    { "title": "Summarize the web for {query}", "keyword": "??", "when": "web", "run": "summary.ps1" }
+  ]
+}
+```
+
+They're off until someone turns them on, also after an update, so use one for anything that
+isn't expected from the description. In `detail`, say what it sends and where. Programs get
+the ids of those that are on in the environment variable `DRIFTGLASS_SETTINGS`, with spaces
+between them.
 
 ## Results from a program
 

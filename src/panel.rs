@@ -501,6 +501,10 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         "setExtension" => {
             extensions::set_enabled(&text("extension"), number("on") != 0.0).map(|()| "null".into())
         }
+        "setExtensionSetting" => {
+            let (extension, setting) = (text("extension"), text("setting"));
+            extensions::set_setting(&extension, &setting, number("on") != 0.0).map(|()| "null".into())
+        }
         "catalog" => return in_background(hwnd, id, catalog::list),
         "installExtension" => {
             let extension = text("extension");
@@ -660,9 +664,18 @@ fn list_extensions() -> String {
         let commands = extension.commands.iter().map(|command| {
             format!("{{\"title\":{},\"keyword\":{}}}", quote(&command.title), quote(&command.keyword))
         });
+        let settings = extension.settings.iter().map(|setting| {
+            format!(
+                "{{\"id\":{},\"title\":{},\"detail\":{},\"on\":{}}}",
+                quote(&setting.id),
+                quote(&setting.title),
+                quote(&setting.detail),
+                setting.on,
+            )
+        });
         format!(
             "{{\"id\":{},\"name\":{},\"description\":{},\"version\":{},\"author\":{},\"enabled\":{},\
-             \"runsPrograms\":{},\"commands\":{},\"errors\":{}}}",
+             \"runsPrograms\":{},\"commands\":{},\"settings\":{},\"errors\":{}}}",
             quote(&extension.id),
             quote(&extension.name),
             quote(&extension.description),
@@ -671,6 +684,7 @@ fn list_extensions() -> String {
             extension.enabled,
             extension.runs_programs(),
             list(commands.collect()),
+            list(settings.collect()),
             list(extension.errors.iter().map(|error| quote(error)).collect()),
         )
     });

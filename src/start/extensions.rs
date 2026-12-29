@@ -24,6 +24,8 @@ const LONGEST: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(120);
 const MOST_OUTPUT: u64 = 1 << 20;
 const MOST_RESULTS: usize = 100;
+/// Searches the web. Extensions can use it as a keyword, to add to that.
+const WEB: &str = "??";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Default)]
@@ -36,8 +38,18 @@ pub struct Extension {
     pub author: String,
     pub enabled: bool,
     pub commands: Vec<Command>,
+    /// Extra features, which are off until they're turned on.
+    pub settings: Vec<Setting>,
     /// What's wrong with its file, for whoever is writing it.
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Setting {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,13 +63,15 @@ pub struct Command {
     pub keyword: String,
     icon: Icon,
     does: Does,
+    /// The setting it belongs to, if it's not always there.
+    when: String,
     folder: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Does {
     Open(String),
-    Run { program: String, arguments: Vec<String>, console: bool, results: bool },
+    Run { program: String, arguments: Vec<String>, console: bool, results: bool, settings: String },
     Copy(String),
     Type(String),
 }
@@ -70,6 +84,8 @@ pub struct Launch {
     console: bool,
     folder: PathBuf,
     query: String,
+    /// The ids of the settings that are on, with spaces between them.
+    settings: String,
 }
 
 // ---------------------------------------------------------------- finding them
@@ -85,7 +101,7 @@ pub fn all() -> Vec<Extension> {
 
 /// The commands of those that are turned on.
 pub fn commands() -> Vec<Command> {
-    all().into_iter().filter(|extension| extension.enabled).flat_map(|extension| extension.commands).collect()
+    all().into_iter().filter(|extension| extension.enabled).flat_map(Extension::active).collect()
 }
 
 pub fn all_in(folder: &Path) -> Vec<Extension> {
@@ -95,15 +111,25 @@ pub fn all_in(folder: &Path) -> Vec<Extension> {
         .filter_map(|entry| {
             let text = std::fs::read_to_string(entry.path().join(MANIFEST)).ok()?;
             let id = entry.file_name().into_string().ok()?;
-            let enabled = enabled.contains(&id);
-            Some(Extension { enabled, ..Extension::parse(&id, &entry.path(), &text) })
+            let mut extension = Extension::parse(&id, &entry.path(), &text);
+            extension.enabled = enabled.contains(&id);
+            for setting in &mut extension.settings {
+                setting.on = enabled.contains(&line_of(&id, &setting.id));
+            }
+            extension.pass_settings();
+            Some(extension)
         })
         .collect();
     all.sort_by_cached_key(|extension| extension.name.to_lowercase());
     all
 }
 
-/// One id on each line.
+/// How a setting that's on is remembered. No folder can have a colon in its name.
+fn line_of(id: &str, setting: &str) -> String {
+    format!("{id}:{setting}")
+}
+
+/// One id on each line, or that of an extension and one of its settings.
 fn enabled_in(folder: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(folder.join("enabled.txt")).unwrap_or_default();
     text.lines().filter(|line| !line.is_empty()).map(str::to_string).collect()
@@ -123,6 +149,38 @@ pub fn set_enabled_in(folder: &Path, id: &str, on: bool) -> Result<(), String> {
     if on {
         enabled.push(id.to_string());
     }
+    save_enabled(folder, &enabled)
+}
+
+pub fn set_setting(id: &str, setting: &str, on: bool) -> Result<(), String> {
+    let folder = folder().ok_or("There's no folder for extensions.")?;
+    set_setting_in(&folder, id, setting, on)
+}
+
+fn set_setting_in(folder: &Path, id: &str, setting: &str, on: bool) -> Result<(), String> {
+    let all = all_in(folder);
+    let extension = all.iter().find(|extension| extension.id == id).ok_or("That extension is gone.")?;
+    if !extension.settings.iter().any(|other| other.id == setting) {
+        return Err("That setting is gone.".into());
+    }
+    let line = line_of(id, setting);
+    let mut enabled = enabled_in(folder);
+    enabled.retain(|other| *other != line);
+    if on {
+        enabled.push(line);
+    }
+    save_enabled(folder, &enabled)
+}
+
+/// Turns it off with all its settings, so that it starts afresh if it ever comes back.
+pub fn forget_in(folder: &Path, id: &str) -> Result<(), String> {
+    let mut enabled = enabled_in(folder);
+    let settings = line_of(id, "");
+    enabled.retain(|line| line != id && !line.starts_with(&settings));
+    save_enabled(folder, &enabled)
+}
+
+fn save_enabled(folder: &Path, enabled: &[String]) -> Result<(), String> {
     // Written next to it first, so that a crash can't leave half a file.
     let (path, new) = (folder.join("enabled.txt"), folder.join("enabled.new"));
     std::fs::write(&new, enabled.join("\n"))
@@ -200,10 +258,27 @@ impl Extension {
         extension.author = text(&json, "author");
         let icon = icon(&text(&json, "icon"), folder).unwrap_or(Icon::Glyph(PUZZLE));
 
+        let settings = json.GetNamedArray(&HSTRING::from("settings")).ok();
+        for (index, setting) in objects(&settings).enumerate() {
+            let setting = setting.ok_or("isn't an object".to_string());
+            match setting.and_then(|json| Setting::parse(&json)) {
+                Ok(setting) if extension.settings.iter().any(|other| other.id == setting.id) => {
+                    extension.errors.push(format!("Setting {} has the id of another one.", index + 1));
+                }
+                Ok(setting) => extension.settings.push(setting),
+                Err(error) => extension.errors.push(format!("Setting {} {error}.", index + 1)),
+            }
+        }
+
         let commands = json.GetNamedArray(&HSTRING::from("commands")).ok();
         for (index, command) in objects(&commands).enumerate() {
             let command = command.ok_or("isn't an object".to_string());
-            match command.and_then(|json| Command::parse(&json, folder, &extension.name, &icon)) {
+            let command = command.and_then(|json| Command::parse(&json, folder, &extension.name, &icon));
+            match command {
+                Ok(command) if !command.when.is_empty() && !extension.has_setting(&command.when) => {
+                    let when = command.when;
+                    extension.errors.push(format!("Command {} needs a setting called {when}.", index + 1));
+                }
                 Ok(mut command) => {
                     command.id = format!("extension:{id}/{}", command.title);
                     extension.commands.push(command);
@@ -217,6 +292,29 @@ impl Extension {
         extension
     }
 
+    fn has_setting(&self, id: &str) -> bool {
+        self.settings.iter().any(|setting| setting.id == id)
+    }
+
+    /// Tells the programs of its commands which settings are on.
+    fn pass_settings(&mut self) {
+        let on: Vec<&str> =
+            self.settings.iter().filter(|setting| setting.on).map(|setting| setting.id.as_str()).collect();
+        let on = on.join(" ");
+        for command in &mut self.commands {
+            if let Does::Run { settings, .. } = &mut command.does {
+                settings.clone_from(&on);
+            }
+        }
+    }
+
+    /// Its commands, without those of settings that are off.
+    fn active(self) -> Vec<Command> {
+        let Self { commands, settings, .. } = self;
+        let is_on = |id: &str| settings.iter().any(|setting| setting.on && setting.id == id);
+        commands.into_iter().filter(|command| command.when.is_empty() || is_on(&command.when)).collect()
+    }
+
     /// Whether it starts programs, rather than only opening or copying things.
     pub fn runs_programs(&self) -> bool {
         self.commands.iter().any(|command| matches!(command.does, Does::Run { .. }))
@@ -227,6 +325,20 @@ impl Extension {
 fn objects(array: &Option<JsonArray>) -> impl Iterator<Item = Option<JsonObject>> {
     let size = array.as_ref().and_then(|array| array.Size().ok()).unwrap_or(0);
     (0..size).map(move |index| array.as_ref()?.GetObjectAt(index).ok())
+}
+
+impl Setting {
+    fn parse(json: &JsonObject) -> Result<Self, String> {
+        let (id, title) = (text(json, "id"), text(json, "title"));
+        let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if id.is_empty() || !id.chars().all(is_fine) {
+            return Err("needs an id of small letters, digits and hyphens".into());
+        }
+        if title.trim().is_empty() || title.contains(char::is_control) {
+            return Err("needs a title of one line".into());
+        }
+        Ok(Self { id, title, detail: text(json, "detail"), on: false })
+    }
 }
 
 impl Command {
@@ -252,6 +364,7 @@ impl Command {
             keyword,
             icon: icon(&text(json, "icon"), folder).unwrap_or(usual.clone()),
             does,
+            when: text(json, "when"),
             folder: folder.to_path_buf(),
         })
     }
@@ -324,7 +437,7 @@ impl Does {
             } else if json.HasKey(&HSTRING::from("arguments")).unwrap_or(false) {
                 return Err("needs a list for its arguments".into());
             }
-            Self::Run { program: run, arguments, console: flag(json, "console"), results: flag(json, "results") }
+            Self::Run { program: run, arguments, console: flag(json, "console"), results: flag(json, "results"), settings: String::new() }
         } else if !copy.is_empty() {
             Self::Copy(copy)
         } else if !typed.is_empty() {
@@ -357,12 +470,13 @@ impl Does {
                 };
                 Action::Go(if is_address { target } else { inside(folder, &target) })
             }
-            Self::Run { program, arguments, console, .. } => Action::Launch(Launch {
+            Self::Run { program, arguments, console, settings, .. } => Action::Launch(Launch {
                 program: inside(folder, &fill(program)),
                 arguments: arguments.iter().map(|argument| fill(argument)).collect(),
                 console: *console,
                 folder: folder.to_path_buf(),
                 query: query.unwrap_or_default().to_string(),
+                settings: settings.clone(),
             }),
             Self::Copy(text) => Action::Copy(match query {
                 Some(query) => text.replace("{query}", query),
@@ -412,9 +526,14 @@ pub struct Asked {
     pub launches: Vec<Launch>,
 }
 
-/// `None` if this doesn't start with a keyword and a space.
+/// `None` if this doesn't start with a keyword and a space, or with `??`.
 pub fn asked(commands: &[Command], typed: &str) -> Option<Asked> {
-    let (keyword, query) = typed.trim_start().split_once(' ')?;
+    let typed = typed.trim_start();
+    // Like the other signs, this one doesn't need a space.
+    let (keyword, query) = match typed.strip_prefix(WEB) {
+        Some(query) => (WEB, query),
+        None => typed.split_once(' ')?,
+    };
     let query = query.trim();
     let fits = |command: &&Command| !command.keyword.is_empty() && command.keyword.eq_ignore_ascii_case(keyword);
     let fitting: Vec<&Command> = commands.iter().filter(fits).collect();
@@ -434,6 +553,7 @@ impl Launch {
             process.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &self.program]);
         }
         process.args(&self.arguments).current_dir(&self.folder).env("DRIFTGLASS_QUERY", &self.query);
+        process.env("DRIFTGLASS_SETTINGS", &self.settings);
         process.creation_flags(if self.console { 0 } else { CREATE_NO_WINDOW });
         process
     }
@@ -458,7 +578,14 @@ impl Launch {
             Some(output) => read_results(&output, &self.folder),
             None => Ok(Vec::new()),
         }) {
-            Ok(entries) => entries,
+            Ok(mut entries) => {
+                for entry in &mut entries {
+                    if let Action::Launch(launch) = &mut entry.action {
+                        launch.settings.clone_from(&self.settings);
+                    }
+                }
+                entries
+            }
             Err(error) => vec![Entry {
                 title: error.clone(),
                 detail: "Enter copies this".into(),
@@ -608,6 +735,46 @@ mod tests {
         assert_eq!(extension.errors.len(), 6);
         assert_eq!(extension.errors[0], "Command 1 needs a title of one line.");
         assert_eq!(Extension::parse("x", Path::new(""), "{,}").errors.len(), 1);
+    }
+
+    #[test]
+    fn settings_are_off_until_turned_on() {
+        let folder = Folder::new("settings");
+        std::fs::create_dir(folder.0.join("a")).unwrap();
+        let manifest = r#"{"settings":[{"id":"web","title":"Web"},{"id":"b","title":"B"}],
+            "commands":[{"title":"Ask {query}","keyword":"ai","run":"a.exe"},
+                        {"title":"Sum up {query}","keyword":"??","run":"a.exe","when":"web"}]}"#;
+        std::fs::write(folder.0.join("a").join(MANIFEST), manifest).unwrap();
+        let first = || all_in(&folder.0).remove(0);
+        let settings = |typed| {
+            let action = asked(&first().active(), typed)?.entries.remove(0).action;
+            let Action::Launch(launch) = action else { panic!() };
+            Some(launch.settings)
+        };
+        assert!(first().errors.is_empty(), "{:?}", first().errors);
+        assert_eq!(settings("ai x"), Some(String::new()));
+        assert_eq!(settings("?? x"), None, "not there yet");
+
+        set_enabled_in(&folder.0, "a", true).unwrap();
+        set_setting_in(&folder.0, "a", "web", true).unwrap();
+        assert_eq!(settings("ai x").unwrap(), "web");
+        assert_eq!(settings("??x").unwrap(), "web", "with or without a space");
+        assert!(set_setting_in(&folder.0, "a", "gone", true).is_err());
+
+        set_enabled_in(&folder.0, "a", false).unwrap();
+        assert!(!first().enabled && first().settings[0].on, "remembered");
+        forget_in(&folder.0, "a").unwrap();
+        assert!(!first().settings[0].on);
+    }
+
+    #[test]
+    fn says_what_is_wrong_with_settings() {
+        let json = r#"{"settings":[{"id":"A b","title":"x"},{"id":"a"},{"id":"b","title":"x"},{"id":"b","title":"y"}],
+            "commands":[{"title":"x","copy":"x","when":"c"},{"title":"y","copy":"y","when":"b"}]}"#;
+        let extension = Extension::parse("x", Path::new(""), json);
+        assert_eq!(extension.errors.len(), 4, "{:?}", extension.errors);
+        assert_eq!(extension.errors[3], "Command 1 needs a setting called c.");
+        assert_eq!((extension.commands.len(), extension.settings.len()), (1, 1));
     }
 
     #[test]
