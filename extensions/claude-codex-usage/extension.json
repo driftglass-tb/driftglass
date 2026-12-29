@@ -1,13 +1,13 @@
 {
   "name": "Claude & Codex usage",
   "description": "Show Claude Code and Codex usage limits in the Widgets panel",
-  "version": "1.0",
+  "version": "1.1",
   "author": "Driftglass",
   "icon": "E9D9",
   "runsPrograms": true,
   "commands": [
-    { "title": "Add Claude & Codex usage widget", "keyword": "usage", "words": "claude codex limits quota", "run": "install.ps1" },
-    { "title": "Enable Claude Code usage data", "keyword": "claudeusage", "words": "claude code quota status line", "run": "install-claude-statusline.ps1" },
-    { "title": "Disable Claude Code usage data", "keyword": "claudeusageoff", "words": "remove uninstall", "run": "uninstall-claude-statusline.ps1" }
+    { "title": "Claude usage limits widget", "words": "codex usage limits quota add install", "run": "install.ps1" },
+    { "title": "Set up Claude Code status line", "words": "configure collector quota", "run": "install-claude-statusline.ps1" },
+    { "title": "Remove Claude Code status line", "words": "disable uninstall collector", "run": "uninstall-claude-statusline.ps1" }
   ]
 }
