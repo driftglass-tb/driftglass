@@ -273,8 +273,8 @@ fn recent_links() -> Vec<PathBuf> {
     links.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Launch targets from shortcuts Windows keeps pinned to its taskbar, or the ids of Firefox
-/// web apps, because the target doesn't say which one it is.
+/// Launch targets from shortcuts Windows keeps pinned to its taskbar, or the ids of web
+/// apps, because the target doesn't say which one it is.
 pub fn taskbar_pins() -> Vec<(String, String)> {
     let Ok(roaming) = std::env::var("APPDATA") else { return Vec::new() };
     let folder = Path::new(&roaming).join(
@@ -290,7 +290,7 @@ pub fn taskbar_pins() -> Vec<(String, String)> {
             let shortcut = load(&path)?;
             let target = target(&shortcut)?;
             let title = path.file_stem()?.to_string_lossy().into_owned();
-            let web_app = id_of(&shortcut).filter(|id| icons::is_firefox_web_app(id));
+            let web_app = id_of(&shortcut).filter(|id| icons::is_web_app(id));
             let app = web_app.unwrap_or_else(|| target.to_string_lossy().into_owned());
             Some((app.to_lowercase(), title))
         })
