@@ -12,6 +12,7 @@ mod http;
 mod icons;
 mod layout;
 mod monitor;
+mod order;
 mod panel;
 mod peek;
 mod pomodoro;

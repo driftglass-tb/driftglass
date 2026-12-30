@@ -45,6 +45,8 @@ pub struct View<'a> {
     pub layout: &'a Layout,
     pub active: HWND,
     pub hover: Option<Item>,
+    /// This one is being dragged, so it goes on top of the others.
+    pub dragged: Option<Item>,
     pub time: &'a str,
     pub date: &'a str,
     pub widgets: &'a Widgets,
@@ -252,10 +254,16 @@ impl Renderer {
                     }
                 }
             }
-            for &(item, rect) in &layout.items {
+            let (above, below): (Vec<_>, Vec<_>) =
+                layout.items.iter().partition(|(item, _)| view.dragged == Some(*item));
+            for (item, mut rect) in below.into_iter().chain(above) {
+                if let Item::Task(i) = item {
+                    rect.left += tasks[i].offset;
+                    rect.right += tasks[i].offset;
+                }
                 self.draw_item(target, item, rect, tasks, view);
                 let has_preview = view.previewing && matches!(item, Item::Task(_));
-                if layout.kind == Kind::Dock && view.hover == Some(item) && !has_preview {
+                if layout.kind == Kind::Dock && view.hover == Some(item) && !has_preview && view.dragged.is_none() {
                     self.draw_label(target, item, rect, tasks, view);
                 }
             }
@@ -267,6 +275,9 @@ impl Renderer {
         let button = rect(cell.left + 2.0, cell.top + 4.0, cell.right - 2.0, cell.bottom - 4.0);
         let is_active = matches!(item, Item::Task(i) if tasks[i].has(view.active));
         let radius = if view.layout.kind == Kind::Dock { 10.0 } else { 4.0 };
+        if view.dragged == Some(item) {
+            target.fill(button, radius, &BACKGROUND); // hides the ones it passes over
+        }
         if matches!(item, Item::Task(i) if tasks[i].status.attention) {
             target.fill(button, radius, &ATTENTION);
         } else if is_active {
