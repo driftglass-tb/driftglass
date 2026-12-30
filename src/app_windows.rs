@@ -11,10 +11,9 @@ pub fn list() -> Vec<(HWND, String)> {
     unsafe extern "system" fn collect(hwnd: HWND, out: LPARAM) -> BOOL {
         let out = unsafe { &mut *(out.0 as *mut Vec<(HWND, String)>) };
         if belongs_on_taskbar(hwnd) {
-            let mut buffer = [0u16; 256];
-            let length = unsafe { GetWindowTextW(hwnd, &mut buffer) } as usize;
-            if length > 0 {
-                out.push((hwnd, String::from_utf16_lossy(&buffer[..length])));
+            let title = title(hwnd);
+            if !title.is_empty() {
+                out.push((hwnd, title));
             }
         }
         true.into()
@@ -22,6 +21,12 @@ pub fn list() -> Vec<(HWND, String)> {
     let mut windows = Vec::new();
     let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) };
     windows
+}
+
+pub fn title(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    let length = unsafe { GetWindowTextW(hwnd, &mut buffer) } as usize;
+    String::from_utf16_lossy(&buffer[..length])
 }
 
 fn belongs_on_taskbar(hwnd: HWND) -> bool {

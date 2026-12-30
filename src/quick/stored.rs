@@ -2,7 +2,7 @@
 //! lead, and their pictures.
 
 use std::collections::HashMap;
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
@@ -150,14 +150,26 @@ unsafe extern "C" {
 
 /// Id, app and XML of every notification.
 fn read_all() -> Vec<(u32, String, String)> {
+    read(c"SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
+           JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast'")
+}
+
+/// App and XML of the badge of every app that has one, such as the number of messages.
+pub fn badges() -> Vec<(String, String)> {
+    let all = read(c"SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
+                     JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'badge' \
+                     ORDER BY n.ArrivalTime");
+    all.into_iter().map(|(_, app, xml)| (app, xml)).collect()
+}
+
+/// Runs a query for a number and two texts.
+fn read(sql: &CStr) -> Vec<(u32, String, String)> {
     const READ_ONLY: c_int = 1;
     const ROW: c_int = 100;
     let mut all = Vec::new();
     let Ok(folder) = std::env::var("LOCALAPPDATA") else { return all };
     let file = format!("{folder}\\Microsoft\\Windows\\Notifications\\wpndatabase.db");
     let Ok(file) = CString::new(file) else { return all };
-    let sql = c"SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
-                JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast'";
     let (mut db, mut statement) = (std::ptr::null_mut(), std::ptr::null_mut());
     unsafe {
         if sqlite3_open_v2(file.as_ptr(), &mut db, READ_ONLY, std::ptr::null()) == 0 {

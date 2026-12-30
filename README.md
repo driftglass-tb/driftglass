@@ -128,6 +128,11 @@ Windows taskbar.
 
 Each app has one button, and dots under it mean that it has more than one window.
 
+Buttons also show what they do in Windows: small icons and numbers from apps, such as unread
+messages, and a red background when a window wants attention. When the docks are tucked away,
+the middle hint gets a red edge instead. To turn these off, use **Taskbar behaviours** in
+Windows' settings.
+
 ## Start menu
 
 ![The start menu with pinned apps and a recent file](docs/start-menu.png)
@@ -268,7 +273,8 @@ Searching the web from the Start menu opens your browser, and only when you choo
   fullscreen game that runs as administrator may minimize because of that.
 - Some things rely on parts of Windows that Microsoft doesn't document, and could stop working
   after an update: switching night light and do not disturb, choosing the sound output,
-  showing a window at full size from its preview, and the pictures and links of notifications.
+  showing a window at full size from its preview, the badges on apps, and the pictures and links
+  of notifications.
 - Many programs made with Electron don't say what a notification is about, so clicking one
   here only opens the app.
 - The docks and the Start menu can't be read by screen readers yet.
@@ -293,6 +299,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/quick/` | What's behind quick settings and notifications |
 | `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |
+| `src/status.rs` | Badges on apps, and windows that want attention |
 | `src/tray.rs`, `taskbar.rs`, `watchdog.rs` | Taking over from the Windows taskbar, and giving it back |
 
 ## Development

@@ -11,12 +11,14 @@ use crate::monitor::{Monitor, Reservation};
 use crate::render::{DOCK_RADIUS, Renderer, View};
 use crate::preview::Preview;
 use crate::settings::{self, Hotkey, Style};
-use crate::tray::{self, Click};
+use crate::status::{self, Attention};
+use crate::tray::{self, Click, OwnedIcon};
 use crate::tray_panel::{PanelIcon, TrayPanel};
 use crate::weather::Weather;
 use crate::widgets::Widgets;
 use crate::{AnyResult, app_windows, panel, start, taskbar};
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
@@ -62,6 +64,9 @@ const HOLD_TIME: Duration = Duration::from_millis(350);
 /// A key that does nothing. Pressing it with the Windows key tells Windows that this
 /// wasn't just a tap, so that letting go doesn't open Start.
 pub const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+
+/// A flashing button goes on. Windows' name for it isn't in our bindings.
+const HSHELL_FLASH: u32 = HSHELL_REDRAW | HSHELL_HIGHBIT;
 
 const TICK_TIMER: usize = 1;
 // 2 is `dock::FRAME_TIMER`.
@@ -117,6 +122,20 @@ pub struct Task {
     pub pinned_title: Option<String>,
     /// Other identifiers for this app, such as its executable path and app ID.
     aliases: Vec<String>,
+    pub status: Status,
+}
+
+/// What's shown on top of an app's button.
+#[derive(Default)]
+pub struct Status {
+    /// The small icon that the app put there.
+    source: Option<Arc<OwnedIcon>>,
+    pub badge: Option<IWICBitmapSource>,
+    pub badge_bitmap: Option<ID2D1Bitmap>,
+    /// Used when there's no icon. Empty for just a dot.
+    pub number: Option<String>,
+    /// One of its windows wants to be looked at.
+    pub attention: bool,
 }
 
 pub struct Window {
@@ -151,6 +170,7 @@ struct Bar {
     tasks: Vec<Task>,
     front_to_back: Vec<HWND>,
     active: HWND,
+    attention: Attention,
     time: String,
     date: String,
     style: Style,
@@ -194,6 +214,8 @@ thread_local! {
     static WINDOWS_CHANGED: Cell<bool> = const { Cell::new(true) };
     /// The message Explorer broadcasts when its taskbar is created.
     static EXPLORER_STARTED: Cell<u32> = const { Cell::new(0) };
+    /// What Windows sends when something happens to a window.
+    static SHELL_HOOK: Cell<u32> = const { Cell::new(0) };
     /// True while the user has switched back to the Windows taskbar.
     static USING_WINDOWS_TASKBAR: Cell<bool> = const { Cell::new(false) };
 }
@@ -271,6 +293,7 @@ pub fn create() -> AnyResult<HWND> {
             tasks: Vec::new(),
             front_to_back: Vec::new(),
             active: HWND::default(),
+            attention: Attention::default(),
             time: String::new(),
             date: String::new(),
             style: settings::load_style(),
@@ -291,6 +314,8 @@ pub fn create() -> AnyResult<HWND> {
         };
         BAR.set(Some(bar));
         EXPLORER_STARTED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
+        let _ = RegisterShellHookWindow(hwnd); // without it nothing asks for attention
         Ok(hwnd)
     }
 }
@@ -409,6 +434,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             with_bar(|bar| bar.reservation.set(None));
             panel::close_settings();
             unsafe { PostQuitMessage(0) }
+        }
+        _ if msg == SHELL_HOOK.get() => {
+            let window = HWND(lp.0 as _);
+            with_bar(|bar| bar.window_flashed(wp.0 as u32, window));
         }
         _ if msg == EXPLORER_STARTED.get() => {
             with_bar(|bar| {
@@ -591,6 +620,7 @@ impl Bar {
         if WINDOWS_CHANGED.take() || full_refresh {
             self.refresh_tasks();
         }
+        self.refresh_status();
         self.refresh_clock();
         self.follow_mouse();
         if full_refresh {
@@ -1152,7 +1182,7 @@ impl Bar {
                             let native_title = native_pins.iter().find(|(id, _)| id == &app || program.as_ref() == Some(id)).map(|(_, title)| title.clone());
                             let pinned = settings::pinned_apps().iter().any(|id| id == &app)
                                 || native_title.is_some();
-                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None, pinned, pinned_title: native_title, aliases: program.into_iter().collect() });
+                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None, pinned, pinned_title: native_title, aliases: program.into_iter().collect(), status: Status::default() });
                         }
                     }
                     changed = true;
@@ -1163,7 +1193,7 @@ impl Bar {
             if !self.tasks.iter().any(|task| task.app == app || task.aliases.contains(&app)) {
                 let title = std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned());
                 let icon = self.icons.load_path(&app);
-                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title });
+                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title, status: Status::default() });
                 changed = true;
             }
         }
@@ -1175,7 +1205,7 @@ impl Bar {
                 if task.pinned_title.is_none() { task.pinned_title = Some(title); }
             } else {
                 let icon = self.icons.load_path(&app);
-                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: Some(title) });
+                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: Some(title), status: Status::default() });
                 changed = true;
             }
         }
@@ -1203,6 +1233,47 @@ impl Bar {
                     self.show_preview(&app);
                 }
             }
+        }
+    }
+
+    /// Takes note of a window that starts or stops flashing.
+    fn window_flashed(&mut self, what: u32, hwnd: HWND) {
+        // A dialog counts as the window it belongs to.
+        let is_listed = self.tasks.iter().any(|task| task.has(hwnd));
+        let hwnd = if is_listed { hwnd } else { unsafe { GetAncestor(hwnd, GA_ROOTOWNER) } };
+        match what {
+            HSHELL_FLASH => self.attention.on(hwnd, app_windows::title(hwnd)),
+            HSHELL_REDRAW => self.attention.redraw(hwnd, app_windows::title(hwnd), Instant::now()),
+            _ => {}
+        }
+    }
+
+    /// Updates what's shown on top of the buttons.
+    fn refresh_status(&mut self) {
+        let exists = |hwnd| unsafe { IsWindow(Some(hwnd)) }.as_bool();
+        self.attention.update(app_windows::active(), Instant::now(), exists);
+        let (badges, flashing) = (settings::badges(), settings::flashing());
+        let mut changed = false;
+        for task in &mut self.tasks {
+            // Preferably of the window that was used last.
+            let mut windows = std::iter::once(task.front).chain(task.windows.iter().map(|w| w.hwnd));
+            let source = windows.find_map(status::icon_of).filter(|_| badges && !task.windows.is_empty());
+            let ids = std::iter::once(&task.app).chain(&task.aliases);
+            let number = ids.filter(|_| badges).find_map(|id| status::number_of(&id.to_lowercase()));
+            let attention = flashing && task.windows.iter().any(|w| self.attention.has(w.hwnd));
+
+            let status = &mut task.status;
+            if source.as_ref().map(Arc::as_ptr) != status.source.as_ref().map(Arc::as_ptr) {
+                status.badge = source.as_ref().and_then(|icon| self.icons.convert(icon.handle()).ok());
+                status.badge_bitmap = None;
+                status.source = source;
+                changed = true;
+            }
+            changed |= status.number != number || status.attention != attention;
+            (status.number, status.attention) = (number, attention);
+        }
+        if changed {
+            self.docks[MAIN].needs_redraw = true;
         }
     }
 
@@ -1273,6 +1344,7 @@ impl Bar {
             date: &self.date,
             widgets: &self.widgets,
             accent: self.accent.color(),
+            on_accent: self.accent.text_color(),
             previewing: self.preview.app().is_some(),
             glass: (self.transparency && dock.glass.is_some()).then_some(self.glass_tint),
         };

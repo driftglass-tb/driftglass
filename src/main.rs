@@ -21,6 +21,7 @@ mod renamed;
 mod render;
 mod settings;
 mod start;
+mod status;
 mod surface;
 mod taskbar;
 mod timer;

@@ -14,6 +14,8 @@ const KEY: PCWSTR = w!("Software\\Driftglass");
 /// Windows' own colour settings.
 const THEME: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+/// Windows' own settings for its taskbar.
+const TASKBAR: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
 const STYLE: PCWSTR = w!("FullWidthBar");
 const TIMER_X: PCWSTR = w!("TimerX");
 const TIMER_Y: PCWSTR = w!("TimerY");
@@ -52,6 +54,16 @@ pub fn save_style(style: Style) {
 /// Windows' own "Transparency effects" setting.
 pub fn transparency_effects() -> bool {
     read_from(THEME, w!("EnableTransparency")) != Some(0)
+}
+
+/// Windows' own "Show badges on taskbar apps" setting.
+pub fn badges() -> bool {
+    read_from(TASKBAR, w!("TaskbarBadges")) != Some(0)
+}
+
+/// Windows' own "Show flashing on taskbar apps" setting.
+pub fn flashing() -> bool {
+    read_from(TASKBAR, w!("TaskbarFlashing")) != Some(0)
 }
 
 /// Whether Windows and its apps are dark.
