@@ -757,6 +757,15 @@ impl Bar {
                 self.redraw_all();
                 self.docks[MAIN].raise();
             }
+            if self.touched.is_some_and(|(at, _)| at != cursor) {
+                // Either a tap somewhere else, which means we're done, or the mouse is back.
+                let under = WindowFromPoint(cursor);
+                let is_ours = self.docks.iter().any(|dock| dock.hwnd == under)
+                    || self.tray.contains(cursor)
+                    || self.preview.contains(cursor);
+                let linger = if is_ours { TOUCH_LINGER } else { Duration::ZERO };
+                self.touched = touch::is_cursor_hidden().then(|| (cursor, Instant::now() + linger));
+            }
             // As if the mouse has left, once it's only where a finger was a while ago.
             let is_done = |(at, until)| at == cursor && Instant::now() >= until;
             let cursor = if self.touched.is_some_and(is_done) {

@@ -8,7 +8,9 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::WinRT::IInputPaneInterop;
 use windows::Win32::UI::Input::Touch::*;
 use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane};
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageExtraInfo, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SUPPRESSED, CURSORINFO, GetCursorInfo, GetMessageExtraInfo, PostMessageW,
+};
 use windows::core::{Result, factory};
 
 // These are missing from the bindings.
@@ -23,6 +25,12 @@ const GF_BEGIN: u32 = 0x1;
 pub fn is_touch() -> bool {
     // Windows marks those of pens and fingers, and the last bit here is for fingers.
     (unsafe { GetMessageExtraInfo() }.0 as u32 & 0xFFFF_FF80) == 0xFF51_5780
+}
+
+/// Whether Windows hides the mouse because a finger or pen was used last, in any app.
+pub fn is_cursor_hidden() -> bool {
+    let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut info) }.is_ok() && info.flags == CURSOR_SUPPRESSED
 }
 
 /// Asks for `WM_GESTURE` when a finger swipes over this window, instead of a click where
