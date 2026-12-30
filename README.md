@@ -40,10 +40,10 @@ It installs Driftglass for your Windows account, adds Start Menu shortcuts and r
 uninstaller. It doesn't need administrator access. Driftglass needs Windows 11 on an ordinary
 (x64) PC. The release also includes `driftglass.exe` for portable use without installation.
 
-To update an installed copy, choose **Get updates** from the Start Menu. Download and run the
-latest `Driftglass-Setup.exe`. The setup
-restores the Windows taskbar, closes the current copy, and replaces the app while keeping your
-settings and files.
+To update, right-click a dock, choose **Driftglass settings**, then **Check for updates** under
+**General**. **Update and restart** downloads the new version, checks it and restarts the docks.
+It works for installed and portable copies, and keeps your settings and files. Version 0.2.0 and
+older don't have this yet: download and run the latest `Driftglass-Setup.exe` once instead.
 
 The files aren't signed, so Windows may warn about them the first time: choose **More info**,
 then **Run anyway**. If you'd rather not, build them yourself.
@@ -210,7 +210,7 @@ hotspot, projecting, casting and live captions.
 Right-click a dock and choose **Driftglass settings**. They open in a window of their own,
 with a search, and everything you change is saved and applied at once:
 
-- **General**: starting at login, and the shortcut for the Windows taskbar.
+- **General**: starting at login, updates, and the shortcut for the Windows taskbar.
 - **Docks**: floating or full-width, how dark the glass is and how easily they open.
 - **Start menu** and **Extensions**.
 - **Notifications & timers**: the calendar and the alarm sound.
@@ -262,6 +262,7 @@ There are no accounts, and nothing is collected. The app itself only goes online
   Windows for this PC's location, rounds it to about 10 km and sends it there. To stop that,
   turn off location access for desktop apps in Windows' privacy settings.
 - **The extensions catalog**, from GitHub, when you open it or install something from it.
+- **Updates**, from GitHub, when you check for them or install one.
 - **Your own widgets and extensions**, if they fetch something.
 
 Searching the web from the Start menu opens your browser, and only when you choose it.
@@ -300,6 +301,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |
 | `src/status.rs` | Badges on apps, and windows that want attention |
+| `src/update.rs` | Updating from the settings |
 | `src/tray.rs`, `taskbar.rs`, `watchdog.rs` | Taking over from the Windows taskbar, and giving it back |
 
 ## Development
