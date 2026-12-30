@@ -156,6 +156,14 @@ impl Task {
     }
 }
 
+/// What a pinned app is called while it isn't open.
+fn pinned_name(app: &str) -> Option<String> {
+    let path = std::path::Path::new(app);
+    let file_name = || path.file_stem().map(|name| name.to_string_lossy().into_owned());
+    // Anything else is an id, which the Start menu may know the name of.
+    if path.is_absolute() { file_name() } else { icons::name_of_app(app).or_else(file_name) }
+}
+
 struct Bar {
     docks: [Dock; 3],
     /// Windows' transparency effects are on.
@@ -1196,13 +1204,13 @@ impl Bar {
                 }
             }
         }
+        // An app that was pinned while open needs a name for when its last window is gone.
+        for task in self.tasks.iter_mut().filter(|task| task.pinned && task.pinned_title.is_none()) {
+            task.pinned_title = pinned_name(&task.app);
+        }
         for app in settings::pinned_apps() {
             if !self.tasks.iter().any(|task| task.app == app || task.aliases.contains(&app)) {
-                let title = if icons::is_firefox_web_app(&app) {
-                    icons::name_of_app(&app)
-                } else {
-                    std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned())
-                };
+                let title = pinned_name(&app);
                 let icon = self.icons.load_path(&app);
                 self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title, status: Status::default() });
                 changed = true;
