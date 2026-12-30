@@ -36,13 +36,13 @@ impl IconLoader {
     }
 
     /// Gets an app icon from its executable path, for a pinned app without a window.
-    /// Or from its id, for a web app.
+    /// Or from its id, for an app that has one.
     pub fn load_path(&self, path: &str) -> Option<IWICBitmapSource> {
-        let icon = if is_web_app(path) {
-            from_apps_folder(path)?
-        } else {
+        let icon = if std::path::Path::new(path).is_absolute() {
             let path = HSTRING::from(path);
             shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))?
+        } else {
+            from_apps_folder(path)?
         };
         let image = self.convert(icon).ok();
         let _ = unsafe { DestroyIcon(icon) };
