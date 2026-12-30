@@ -1,0 +1,20 @@
+<!-- The icon for 16 to 24 pixels, where the details of icon.svg would blur. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3482"/>
+      <stop offset=".5" stop-color="#9a58a4"/>
+      <stop offset=".75" stop-color="#f08a78"/>
+    </linearGradient>
+    <clipPath id="tile"><rect width="16" height="16" rx="3.5"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="16" height="16" fill="url(#sky)"/>
+    <circle cx="10.5" cy="5.5" r="2.5" fill="#ffe6c7"/>
+    <path d="M0 9C4 7 8 9 16 8V16H0Z" fill="#2c2757"/>
+  </g>
+  <rect x="2" y="10" width="12" height="4" rx="1.5" fill="#fff" fill-opacity=".4"/>
+  <rect x="3" y="11" width="2" height="2" fill="#ffd429"/>
+  <rect x="7" y="11" width="2" height="2" fill="#fff"/>
+  <rect x="11" y="11" width="2" height="2" fill="#fff"/>
+</svg>

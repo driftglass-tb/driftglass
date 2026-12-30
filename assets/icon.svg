@@ -1,4 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#4f46e5"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">D</text>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2a6b"/>
+      <stop offset=".45" stop-color="#8450a0"/>
+      <stop offset=".8" stop-color="#f08a78"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".24"/>
+    </linearGradient>
+    <clipPath id="tile"><rect width="64" height="64" rx="14"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="64" height="64" fill="url(#sky)"/>
+    <circle cx="41" cy="23" r="10" fill="#ffe6c7"/>
+    <path d="M0 33C10 25 19 27 29 32S49 38 64 27V64H0Z" fill="#7b4f8f"/>
+    <path d="M0 43C12 35 24 38 34 42S53 45 64 38V64H0Z" fill="#2c2757"/>
+  </g>
+  <rect x="8.75" y="40.75" width="46.5" height="15.5" rx="6" fill="url(#glass)" stroke="#fff" stroke-opacity=".6" stroke-width="1.5"/>
+  <rect x="14" y="45" width="7" height="7" rx="2" fill="#ffd429"/>
+  <rect x="28.5" y="45" width="7" height="7" rx="2" fill="#fff"/>
+  <rect x="43" y="45" width="7" height="7" rx="2" fill="#fff"/>
 </svg>
