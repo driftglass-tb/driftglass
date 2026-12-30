@@ -112,6 +112,7 @@ prefer it.
 | Do this | To |
 |---|---|
 | **Click** an app | Focus or minimize its window, or go through its windows if there are more |
+| **Drag** an app | Move it, pinned or not. Its place is remembered, also when it isn't open |
 | **Hover** over an app | See live previews of its windows |
 | **Hover** over a preview | See that window at full size |
 | **Middle-click** an app | Close its window |
@@ -294,7 +295,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 
 | Code | What's in it |
 |---|---|
-| `src/bar.rs`, `dock.rs`, `layout.rs`, `render.rs` | The docks: input, animation, layout and drawing |
+| `src/bar.rs`, `dock.rs`, `layout.rs`, `order.rs`, `render.rs` | The docks: input, animation, layout and drawing |
 | `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |

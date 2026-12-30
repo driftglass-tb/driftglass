@@ -8,6 +8,7 @@ use crate::glass::{Glass, GlassMaker};
 use crate::icons::{self, IconLoader};
 use crate::layout::{CORNER_ZONE, EDGE_ZONE_HEIGHT, HINT_ZONE, Item, Kind, Layout};
 use crate::monitor::{Monitor, Reservation};
+use crate::order::Order;
 use crate::render::{DOCK_RADIUS, Renderer, View};
 use crate::preview::Preview;
 use crate::settings::{self, Hotkey, Style};
@@ -68,9 +69,19 @@ pub const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// A flashing button goes on. Windows' name for it isn't in our bindings.
 const HSHELL_FLASH: u32 = HSHELL_REDRAW | HSHELL_HIGHBIT;
 
+/// How far the mouse has to go sideways before it's a drag and not a click, in DIPs.
+const DRAG_START: f32 = 6.0;
+/// How quickly buttons slide to their new place: the time to get about two thirds there.
+const SLIDE_TIME: f32 = 0.045;
+const SLIDE_MS: u32 = 10;
+
+/// In the `wParam` of mouse messages, while the left button is down.
+const MK_LBUTTON: usize = 1;
+
 const TICK_TIMER: usize = 1;
 // 2 is `dock::FRAME_TIMER`.
 const AIM_TIMER: usize = 3;
+const SLIDE_TIMER: usize = 4;
 
 const MENU_CLOSE_WINDOW: i32 = 1;
 const MENU_SWITCH: i32 = 2;
@@ -123,6 +134,8 @@ pub struct Task {
     /// Other identifiers for this app, such as its executable path and app ID.
     aliases: Vec<String>,
     pub status: Status,
+    /// How far its button is from its place, while it's dragged or sliding. In DIPs.
+    pub offset: f32,
 }
 
 /// What's shown on top of an app's button.
@@ -144,6 +157,11 @@ pub struct Window {
 }
 
 impl Task {
+    /// Everything it's known by. Which one is `app` depends on how it was found first.
+    fn ids(&self) -> Vec<String> {
+        let others = self.aliases.iter().filter(|id| **id != self.app);
+        std::iter::once(&self.app).chain(others).cloned().collect()
+    }
     pub fn has(&self, hwnd: HWND) -> bool {
         self.windows.iter().any(|window| window.hwnd == hwnd)
     }
@@ -164,6 +182,17 @@ fn pinned_name(app: &str) -> Option<String> {
     if path.is_absolute() { file_name() } else { icons::name_of_app(app).or_else(file_name) }
 }
 
+/// The left button is down on an app's button.
+struct Drag {
+    app: String,
+    /// Where on the button it's held, from its left edge, in DIPs.
+    grab: f32,
+    /// Where the mouse went down, in DIPs.
+    from: f32,
+    /// It has moved far enough to not be a click.
+    moving: bool,
+}
+
 struct Bar {
     docks: [Dock; 3],
     /// Windows' transparency effects are on.
@@ -176,6 +205,9 @@ struct Bar {
     renderer: Renderer,
     icons: IconLoader,
     tasks: Vec<Task>,
+    order: Order,
+    drag: Option<Drag>,
+    last_slide: Instant,
     front_to_back: Vec<HWND>,
     active: HWND,
     attention: Attention,
@@ -299,6 +331,9 @@ pub fn create() -> AnyResult<HWND> {
             renderer: Renderer::new()?,
             icons: IconLoader::new()?,
             tasks: Vec::new(),
+            order: Order::load(),
+            drag: None,
+            last_slide: Instant::now(),
             front_to_back: Vec::new(),
             active: HWND::default(),
             attention: Attention::default(),
@@ -390,6 +425,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     bar.watch_aim();
                 },
                 TICK_TIMER => Bar::tick,
+                SLIDE_TIMER => Bar::slide,
                 _ => |_: &mut Bar| {},
             });
         }
@@ -415,19 +451,41 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Position and scale are both handled when drawing.
         WM_DPICHANGED => {}
         WM_MOUSEMOVE => {
-            with_bar(|bar| bar.mouse_moved(hwnd, at));
+            let held = wp.0 & MK_LBUTTON != 0;
+            with_bar(|bar| {
+                if !held {
+                    bar.end_drag();
+                }
+                if !bar.drag_to(at) {
+                    bar.mouse_moved(hwnd, at);
+                }
+            });
         }
         MOUSE_LEFT => {
             with_bar(|bar| {
-                bar.dock(hwnd).pressed = None;
-                bar.dock(hwnd).set_hover(None);
+                if !bar.is_moving_task() {
+                    bar.dock(hwnd).pressed = None;
+                    bar.dock(hwnd).set_hover(None);
+                }
             });
         }
         WM_LBUTTONDOWN => {
-            with_bar(|bar| bar.dock(hwnd).pressed = bar.item_at(hwnd, at));
+            with_bar(|bar| {
+                bar.dock(hwnd).pressed = bar.item_at(hwnd, at);
+                bar.start_drag(hwnd, at);
+            });
         }
         WM_LBUTTONUP => {
-            with_bar(|bar| bar.clicked(hwnd, at));
+            with_bar(|bar| {
+                if bar.end_drag() {
+                    bar.mouse_moved(hwnd, at); // it may not be on a button any more
+                } else {
+                    bar.clicked(hwnd, at);
+                }
+            });
+        }
+        WM_CAPTURECHANGED => {
+            with_bar(Bar::end_drag);
         }
         WM_MBUTTONUP => {
             with_bar(|bar| {
@@ -522,6 +580,7 @@ fn switch_taskbar() {
     if to_windows {
         let _ = unsafe { EndMenu() };
         with_bar(|bar| {
+            bar.end_drag();
             bar.preview.hide();
             bar.tray.hide();
             for dock in &mut bar.docks {
@@ -651,7 +710,7 @@ impl Bar {
             self.last_under_mouse = under_mouse;
             let handle = match &self.monitor {
                 // A dock that was called up goes away before moving on.
-                Some(current) if !settled || (self.any_out() && !self.pinned) => current.handle,
+                Some(current) if !settled || self.drag.is_some() || (self.any_out() && !self.pinned) => current.handle,
                 _ => under_mouse,
             };
             let monitor = Monitor::get(handle);
@@ -856,6 +915,9 @@ impl Bar {
 
     /// Shows, moves or hides the preview, depending on where the mouse is.
     fn update_preview(&mut self, cursor: POINT) {
+        if self.is_moving_task() {
+            return;
+        }
         let hovered = match self.docks[MAIN].hover {
             Some(Item::Task(i)) => self.tasks.get(i).map(|task| task.app.clone()),
             _ => None,
@@ -990,6 +1052,7 @@ impl Bar {
     }
 
     fn move_to(&mut self, monitor: Option<Monitor>) {
+        self.end_drag();
         self.preview.hide();
         self.tray.hide();
         self.docks.iter_mut().for_each(Dock::reset);
@@ -1015,6 +1078,7 @@ impl Bar {
             // Anywhere along the bottom, to get from one dock to another.
             let over_preview = self.preview.contains(cursor) || self.tray.open;
             let along_bottom = self.win_held
+                || self.is_moving_task()
                 || start::is_open()
                 || over_preview
                 || at.x.abs() <= monitor.width() / 2.0 && below(dock_height(&Layout::clock_dock()));
@@ -1029,6 +1093,7 @@ impl Bar {
         let main = self.dock_layout(monitor);
         let main_wanted = if self.docks[MAIN].is_out() {
             self.preview.contains(cursor)
+                || self.is_moving_task()
                 || at.x.abs() <= main.panel.width() / 2.0 + SLACK && below(dock_height(&main))
         } else {
             let at_hint = at.x.abs() <= HINT_ZONE.0 / 2.0 && below(HINT_ZONE.1);
@@ -1168,7 +1233,8 @@ impl Bar {
         }
         self.tasks.retain(|task| task.pinned || !task.windows.is_empty());
 
-        // Existing buttons keep their place; new apps go on the end.
+        // Existing buttons keep their place; new apps go where they were put before, or
+        // on the end.
         for (hwnd, title) in windows {
             let known = self.tasks.iter_mut().flat_map(|task| &mut task.windows);
             match known.into_iter().find(|window| window.hwnd == hwnd) {
@@ -1197,7 +1263,7 @@ impl Bar {
                             let native_title = native_pins.iter().find(|(id, _)| id == &app || program.as_ref() == Some(id)).map(|(_, title)| title.clone());
                             let pinned = settings::pinned_apps().iter().any(|id| id == &app)
                                 || native_title.is_some();
-                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None, pinned, pinned_title: native_title, aliases: program.into_iter().collect(), status: Status::default() });
+                            self.add_task(Task { app, windows, front: hwnd, icon, bitmap: None, pinned, pinned_title: native_title, aliases: program.into_iter().collect(), status: Status::default(), offset: 0.0 });
                         }
                     }
                     changed = true;
@@ -1212,7 +1278,7 @@ impl Bar {
             if !self.tasks.iter().any(|task| task.app == app || task.aliases.contains(&app)) {
                 let title = pinned_name(&app);
                 let icon = self.icons.load_path(&app);
-                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title, status: Status::default() });
+                self.add_task(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title, status: Status::default(), offset: 0.0 });
                 changed = true;
             }
         }
@@ -1223,11 +1289,11 @@ impl Bar {
                 if task.pinned_title.is_none() { task.pinned_title = Some(title); }
             } else {
                 let icon = self.icons.load_path(&app);
-                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: Some(title), status: Status::default() });
+                self.add_task(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: Some(title), status: Status::default(), offset: 0.0 });
                 changed = true;
             }
         }
-        self.tasks.sort_by_key(|task| !task.pinned);
+        self.pins_first();
         for task in &mut self.tasks {
             let front = self.front_to_back.iter().find(|hwnd| task.has(**hwnd));
             if let Some(&front) = front.filter(|front| **front != task.front) {
@@ -1295,6 +1361,32 @@ impl Bar {
         }
     }
 
+    /// Puts a new button where it was before. If that isn't known, pinned ones go after
+    /// the other pinned ones, and the rest on the end.
+    fn add_task(&mut self, task: Task) {
+        let open: Vec<_> = self.tasks.iter().map(Task::ids).collect();
+        let place = self.order.place_for(&task.ids(), &open).unwrap_or_else(|| match task.pinned {
+            true => self.tasks.iter().rposition(|task| task.pinned).map_or(0, |last| last + 1),
+            false => self.tasks.len(),
+        });
+        self.tasks.insert(place, task);
+    }
+
+    /// Until they've been arranged by hand, pinned apps come before the others.
+    fn pins_first(&mut self) {
+        if self.order.is_empty() {
+            self.tasks.sort_by_key(|task| !task.pinned);
+        }
+    }
+
+    /// Saves where an app is among the others.
+    fn remember_place(&mut self, app: &str) {
+        let Some(index) = self.tasks.iter().position(|task| task.app == app) else { return };
+        let open: Vec<_> = self.tasks.iter().map(Task::ids).collect();
+        self.order.moved(index, &open);
+        self.order.save();
+    }
+
     fn set_pinned(&mut self, app: &str, pinned: bool) {
         let Some(task) = self.tasks.iter_mut().find(|task| task.app == app) else { return };
         if task.pinned == pinned { return; }
@@ -1314,7 +1406,10 @@ impl Bar {
         excluded.retain(|id| !ids.contains(id));
         if !pinned { excluded.extend(ids); }
         settings::save_unpinned_native_apps(&excluded);
-        self.tasks.sort_by_key(|task| !task.pinned);
+        self.pins_first();
+        if !self.order.is_empty() {
+            self.remember_place(app); // it stays where it is
+        }
         self.docks[MAIN].needs_redraw = true;
     }
 
@@ -1360,11 +1455,13 @@ impl Bar {
 
     fn redraw(&mut self, index: usize, monitor: &Monitor) {
         let layout = self.layout(index, monitor);
+        let dragged = self.dragged().map(Item::Task);
         let dock = &mut self.docks[index];
         let view = View {
             layout: &layout,
             active: self.active,
-            hover: dock.hover,
+            hover: dragged.or(dock.hover),
+            dragged,
             time: &self.time,
             date: &self.date,
             widgets: &self.widgets,
@@ -1459,6 +1556,115 @@ impl Bar {
         dock.set_hover(item);
     }
 
+    /// Gets ready to drag the app whose button is there, once the mouse moves.
+    fn start_drag(&mut self, hwnd: HWND, at: (i32, i32)) {
+        let Some(Item::Task(index)) = self.item_at(hwnd, at) else { return };
+        let Some(monitor) = self.monitor else { return };
+        let Some((first, count)) = self.layout(MAIN, &monitor).tasks() else { return };
+        if count < 2 {
+            return; // nowhere to go
+        }
+        let from = monitor.to_dips(at.0);
+        let grab = from - first.left - index as f32 * first.width();
+        self.drag = Some(Drag { app: self.tasks[index].app.clone(), grab, from, moving: false });
+        unsafe { SetCapture(hwnd) }; // to keep hearing about the mouse outside the dock
+    }
+
+    fn is_moving_task(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.moving)
+    }
+
+    /// The task that's being moved.
+    fn dragged(&self) -> Option<usize> {
+        let drag = self.drag.as_ref().filter(|drag| drag.moving)?;
+        self.tasks.iter().position(|task| task.app == drag.app)
+    }
+
+    /// Moves the dragged button along with the mouse, and the others out of its way.
+    /// False if nothing is being dragged.
+    fn drag_to(&mut self, at: (i32, i32)) -> bool {
+        let (Some(monitor), Some(drag)) = (self.monitor, &mut self.drag) else { return false };
+        let x = monitor.to_dips(at.0);
+        if !drag.moving {
+            if (x - drag.from).abs() < DRAG_START {
+                return false;
+            }
+            drag.moving = true;
+            let app = drag.app.clone();
+            self.docks[MAIN].pressed = None;
+            self.preview.hide();
+            // Not right after dropping it either.
+            self.preview_for = Some((app.clone(), Instant::now()));
+            self.preview_muted = Some(app);
+        }
+        let left = x - drag.grab;
+        let tasks = self.layout(MAIN, &monitor).tasks();
+        let (Some(index), Some((first, count))) = (self.dragged(), tasks) else {
+            self.end_drag(); // its last window closed, or the dock is gone
+            return false;
+        };
+        let (place, offset) = drop_place(left - first.left, first.width(), count);
+        if place != index {
+            let task = self.tasks.remove(index);
+            self.tasks.insert(place, task);
+            // The ones it passed start from where they were.
+            let (passed, by) = if place > index {
+                (index..place, first.width())
+            } else {
+                (place + 1..index + 1, -first.width())
+            };
+            self.tasks[passed].iter_mut().for_each(|task| task.offset += by);
+            self.start_sliding();
+        }
+        self.tasks[place].offset = offset;
+        self.docks[MAIN].hover = Some(Item::Task(place));
+        self.docks[MAIN].needs_redraw = true;
+        true
+    }
+
+    /// Lets go of the button. True if it was being moved, so that it's not a click.
+    fn end_drag(&mut self) -> bool {
+        let dropped = self.dragged();
+        let Some(drag) = self.drag.take() else { return false };
+        let _ = unsafe { ReleaseCapture() };
+        if !drag.moving {
+            return false;
+        }
+        if dropped.is_some() {
+            self.remember_place(&drag.app);
+        }
+        self.docks[MAIN].set_hover(None);
+        self.start_sliding();
+        true
+    }
+
+    fn start_sliding(&mut self) {
+        self.last_slide = Instant::now();
+        unsafe { SetTimer(Some(self.docks[MAIN].hwnd), SLIDE_TIMER, SLIDE_MS, None) };
+    }
+
+    /// Brings the buttons that aren't in their place a bit closer to it.
+    fn slide(&mut self) {
+        let left = (-self.last_slide.elapsed().as_secs_f32() / SLIDE_TIME).exp();
+        self.last_slide = Instant::now();
+        let dragged = self.dragged();
+        let mut busy = false;
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if Some(index) != dragged && task.offset != 0.0 {
+                task.offset *= left;
+                if task.offset.abs() < 0.5 {
+                    task.offset = 0.0;
+                }
+                busy = true;
+            }
+        }
+        if busy {
+            self.docks[MAIN].needs_redraw = true;
+        } else {
+            let _ = unsafe { KillTimer(Some(self.docks[MAIN].hwnd), SLIDE_TIMER) };
+        }
+    }
+
     fn clicked(&mut self, hwnd: HWND, at: (i32, i32)) {
         if self.fullscreen && !self.dock(hwnd).is_out() {
             self.open_all(Duration::ZERO);
@@ -1484,6 +1690,14 @@ impl Bar {
             None => {}
         }
     }
+}
+
+/// Which place a dragged button belongs in, and how far it is from there. `left` is how
+/// far it is from the first place.
+fn drop_place(left: f32, width: f32, count: usize) -> (usize, f32) {
+    let left = left.clamp(0.0, width * (count - 1) as f32);
+    let place = ((left / width).round() as usize).min(count - 1);
+    (place, left - place as f32 * width)
 }
 
 fn index_of(docks: &[Dock], hwnd: HWND) -> usize {
@@ -1530,4 +1744,18 @@ pub fn press_keys(keys: &[VIRTUAL_KEY]) {
     let up = keys.iter().rev().map(|key| input(*key, KEYEVENTF_KEYUP));
     let inputs: Vec<INPUT> = down.chain(up).collect();
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragged_buttons_take_the_nearest_place() {
+        assert_eq!(drop_place(0.0, 50.0, 3), (0, 0.0));
+        assert_eq!(drop_place(24.0, 50.0, 3), (0, 24.0));
+        assert_eq!(drop_place(26.0, 50.0, 3), (1, -24.0));
+        assert_eq!(drop_place(-80.0, 50.0, 3), (0, 0.0), "not off the start");
+        assert_eq!(drop_place(900.0, 50.0, 3), (2, 0.0), "not off the end");
+    }
 }

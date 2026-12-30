@@ -206,6 +206,13 @@ impl Layout {
         }
     }
 
+    /// Where the first task is, and how many there are.
+    pub fn tasks(&self) -> Option<(Rect, usize)> {
+        let mut tasks = self.items.iter().filter(|(item, _)| matches!(item, Item::Task(_)));
+        let (_, first) = tasks.next()?;
+        Some((*first, 1 + tasks.count()))
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Item> {
         self.items.iter().find(|(_, rect)| rect.contains(x, y)).map(|(item, _)| *item)
     }
