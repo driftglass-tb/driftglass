@@ -25,8 +25,11 @@ impl IconLoader {
     }
 
     pub fn load(&self, hwnd: HWND) -> Option<IWICBitmapSource> {
+        // Explorer's windows have the icon of their folder, which isn't right for all of them.
+        let is_explorer = program(hwnd).is_some_and(|path| is_explorer(&path));
+        let own = if is_explorer { None } else { from_window(hwnd) };
         // This one belongs to the window, so it must not be destroyed.
-        if let Some(icon) = from_window(hwnd) {
+        if let Some(icon) = own {
             return self.convert(icon).ok();
         }
         let icon = from_store_app(hwnd).or_else(|| from_exe(hwnd))?;
@@ -179,6 +182,10 @@ pub fn is_hosted(id: &str, program: &str) -> bool {
     id.contains('!') && hosts.iter().any(|host| program.ends_with(host))
 }
 
+fn is_explorer(program: &str) -> bool {
+    program.to_lowercase().ends_with("\\explorer.exe")
+}
+
 /// The name of an app that's in the Start menu.
 pub fn name_of_app(id: &str) -> Option<String> {
     let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
@@ -285,6 +292,12 @@ mod tests {
             "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
         ];
         assert!(!others.into_iter().any(is_web_app));
+    }
+
+    #[test]
+    fn knows_explorer() {
+        assert!(is_explorer("C:\\Windows\\explorer.exe"));
+        assert!(!is_explorer("C:\\Program Files\\Other\\iexplorer.exe"));
     }
 
     #[test]
