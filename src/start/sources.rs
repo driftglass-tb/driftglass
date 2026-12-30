@@ -2,13 +2,17 @@
 //! so they're only used from background threads.
 
 use super::search::{Action, App, Entry, Icon, score};
+use crate::icons;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::*;
 use windows::core::{BSTR, GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -269,7 +273,8 @@ fn recent_links() -> Vec<PathBuf> {
     links.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Launch targets from shortcuts Windows keeps pinned to its taskbar.
+/// Launch targets from shortcuts Windows keeps pinned to its taskbar, or the ids of Firefox
+/// web apps, because the target doesn't say which one it is.
 pub fn taskbar_pins() -> Vec<(String, String)> {
     let Ok(roaming) = std::env::var("APPDATA") else { return Vec::new() };
     let folder = Path::new(&roaming).join(
@@ -282,9 +287,12 @@ pub fn taskbar_pins() -> Vec<(String, String)> {
         .filter(|file| file.path().extension().is_some_and(|kind| kind.eq_ignore_ascii_case("lnk")))
         .filter_map(|file| {
             let path = file.path();
-            let target = target_of(&path)?;
+            let shortcut = load(&path)?;
+            let target = target(&shortcut)?;
             let title = path.file_stem()?.to_string_lossy().into_owned();
-            Some((target.to_string_lossy().to_lowercase(), title))
+            let web_app = id_of(&shortcut).filter(|id| icons::is_firefox_web_app(id));
+            let app = web_app.unwrap_or_else(|| target.to_string_lossy().into_owned());
+            Some((app.to_lowercase(), title))
         })
         .collect();
     pins.sort_by(|a, b| a.0.cmp(&b.0));
@@ -292,13 +300,32 @@ pub fn taskbar_pins() -> Vec<(String, String)> {
     pins
 }
 
+/// The app id that a shortcut has, if any.
+fn id_of(shortcut: &IShellLinkW) -> Option<String> {
+    unsafe {
+        let store: IPropertyStore = shortcut.cast().ok()?;
+        let id = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        take(PropVariantToStringAlloc(&id).ok()?)
+    }
+}
+
 /// `None` if it's gone. Network places are left out, because they can take very long.
 fn target_of(link: &Path) -> Option<PathBuf> {
+    target(&load(link)?)
+}
+
+fn load(link: &Path) -> Option<IShellLinkW> {
     unsafe {
         let shortcut: IShellLinkW =
             CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = shortcut.cast().ok()?;
         file.Load(&HSTRING::from(link), STGM_READ).ok()?;
+        Some(shortcut)
+    }
+}
+
+fn target(shortcut: &IShellLinkW) -> Option<PathBuf> {
+    unsafe {
         let mut path = [0u16; 1024];
         shortcut.GetPath(&mut path, std::ptr::null_mut(), 0).ok()?;
         let end = path.iter().position(|&c| c == 0)?;

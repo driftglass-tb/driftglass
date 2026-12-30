@@ -827,7 +827,7 @@ impl Bar {
     fn task_clicked(&mut self, index: usize) {
         let task = &self.tasks[index];
         if task.windows.is_empty() {
-            let target = if task.app.contains('!') { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
+            let target = if task.app.contains('!') || icons::is_firefox_web_app(&task.app) { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
             let target = windows::core::HSTRING::from(target);
             unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
             return;
@@ -1170,7 +1170,8 @@ impl Bar {
                 None => {
                     let app = icons::app_of(hwnd);
                     let (program, _) = icons::shell_names(hwnd);
-                    let program = program.map(|path| path.to_lowercase());
+                    let program = program.map(|path| path.to_lowercase())
+                        .filter(|_| !icons::is_firefox_web_app(&app));
                     let window = Window { hwnd, title };
                     match self.tasks.iter_mut().find(|task| task.app == app || program.as_ref().is_some_and(|path| task.app == *path || task.aliases.contains(path))) {
                         Some(task) => {
@@ -1195,7 +1196,11 @@ impl Bar {
         }
         for app in settings::pinned_apps() {
             if !self.tasks.iter().any(|task| task.app == app || task.aliases.contains(&app)) {
-                let title = std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned());
+                let title = if icons::is_firefox_web_app(&app) {
+                    icons::name_of_app(&app)
+                } else {
+                    std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned())
+                };
                 let icon = self.icons.load_path(&app);
                 self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title, status: Status::default() });
                 changed = true;
