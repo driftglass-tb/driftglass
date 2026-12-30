@@ -1181,7 +1181,7 @@ impl Bar {
                     let app = icons::app_of(hwnd);
                     let (program, _) = icons::shell_names(hwnd);
                     let program = program.map(|path| path.to_lowercase())
-                        .filter(|_| !icons::is_web_app(&app));
+                        .filter(|path| !icons::is_web_app(&app) && !icons::is_hosted(&app, path));
                     let window = Window { hwnd, title };
                     match self.tasks.iter_mut().find(|task| task.app == app || program.as_ref().is_some_and(|path| task.app == *path || task.aliases.contains(path))) {
                         Some(task) => {
