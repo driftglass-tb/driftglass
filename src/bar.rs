@@ -17,7 +17,7 @@ use crate::tray::{self, Click, OwnedIcon};
 use crate::tray_panel::{PanelIcon, TrayPanel};
 use crate::weather::Weather;
 use crate::widgets::Widgets;
-use crate::{AnyResult, app_windows, panel, start, taskbar};
+use crate::{AnyResult, app_windows, panel, start, taskbar, touch};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,6 +37,10 @@ const TICK_MS: u32 = 100;
 /// Windows tells us when windows change; this catches anything it misses.
 const FULL_REFRESH_TICKS: u32 = 20;
 const WIDGET_TICKS: u32 = 10;
+
+/// How long the docks stay out after a tap on one. The mouse stays where the tap was, so it
+/// can't tell when the finger is done.
+const TOUCH_LINGER: Duration = Duration::from_secs(4);
 
 /// How far the dock slides while appearing, in DIPs.
 const SLIDE: f32 = 16.0;
@@ -230,6 +234,8 @@ struct Bar {
     fullscreen_time: bool,
     aim: Aim,
     last_cursor: POINT,
+    /// Where a finger last touched us, and until when that counts as the mouse being there.
+    touched: Option<(POINT, Instant)>,
     tray: TrayPanel,
     preview: Preview,
     /// The app whose button the mouse is on, and since when.
@@ -349,6 +355,7 @@ pub fn create() -> AnyResult<HWND> {
             fullscreen_time: settings::fullscreen_time(),
             aim: Aim::new(settings::aim_speed()),
             last_cursor: POINT::default(),
+            touched: None,
             monitor: None,
             last_under_mouse: HMONITOR::default(),
             reservation: Reservation::new(hwnd),
@@ -414,6 +421,7 @@ unsafe extern "system" fn on_window_event(
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let at = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    note_touch(msg);
     match msg {
         WM_TIMER if wp.0 == FRAME_TIMER => {
             with_bar(|bar| bar.animate(hwnd));
@@ -482,6 +490,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 } else {
                     bar.clicked(hwnd, at);
                 }
+                if touch::is_touch() {
+                    bar.dock(hwnd).set_hover(None); // a finger that's lifted isn't anywhere
+                }
             });
         }
         WM_CAPTURECHANGED => {
@@ -522,6 +533,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         /// A double click ends with another release, which isn't a click of its own.
         static AFTER_DOUBLE: Cell<bool> = const { Cell::new(false) };
     }
+    note_touch(msg);
     let click = match msg {
         WM_LBUTTONUP if AFTER_DOUBLE.take() => return LRESULT(0),
         WM_LBUTTONUP => Click::Left,
@@ -552,6 +564,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 /// For the windows that make up a preview.
 unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    note_touch(msg);
     match msg {
         WM_MOUSEMOVE => {
             with_bar(|bar| {
@@ -571,6 +584,16 @@ unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
+}
+
+/// Remembers where a finger is, if this message is about one.
+fn note_touch(msg: u32) {
+    if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) && touch::is_touch() {
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+            with_bar(|bar| bar.touched = Some((cursor, Instant::now() + TOUCH_LINGER)));
+        }
+    }
 }
 
 fn switch_taskbar() {
@@ -734,6 +757,16 @@ impl Bar {
                 self.redraw_all();
                 self.docks[MAIN].raise();
             }
+            // As if the mouse has left, once it's only where a finger was a while ago.
+            let is_done = |(at, until)| at == cursor && Instant::now() >= until;
+            let cursor = if self.touched.is_some_and(is_done) {
+                if !self.pinned {
+                    self.tray.hide(); // it would keep the docks out
+                }
+                POINT { x: cursor.x, y: i32::MIN / 2 }
+            } else {
+                cursor
+            };
             let is_dock = self.style == Style::Dock;
             let show_main = !fullscreen || (is_dock && (self.fullscreen_time || self.any_out()));
             if show_main {
@@ -1542,6 +1575,12 @@ impl Bar {
     }
 
     fn mouse_moved(&mut self, hwnd: HWND, at: (i32, i32)) {
+        // This also arrives when a dock changes under a mouse at rest, where a tap left it.
+        let mut cursor = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut cursor) };
+        if !touch::is_touch() && self.touched.is_some_and(|(at, _)| at == cursor) {
+            return;
+        }
         if self.style == Style::Dock && !self.fullscreen && !self.dock(hwnd).is_out() {
             // Touched the hint itself.
             if index_of(&self.docks, hwnd) == MAIN {
@@ -1686,7 +1725,12 @@ impl Bar {
             }
             Some(Item::Weather) => panel::toggle("weather"),
             Some(Item::Widgets) => panel::toggle("widgets"),
-            Some(Item::Task(i)) => self.task_clicked(i),
+            Some(Item::Task(i)) => {
+                if let (true, Some((_, until))) = (touch::is_touch(), &mut self.touched) {
+                    *until = Instant::now(); // the app is what's wanted now
+                }
+                self.task_clicked(i);
+            }
             None => {}
         }
     }

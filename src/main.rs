@@ -26,6 +26,7 @@ mod status;
 mod surface;
 mod taskbar;
 mod timer;
+mod touch;
 mod tray;
 mod tray_panel;
 mod update;

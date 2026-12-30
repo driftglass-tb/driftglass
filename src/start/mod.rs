@@ -22,6 +22,7 @@ use crate::monitor::Monitor;
 use crate::{app_windows, icons, peek};
 use crate::settings::{self, Style};
 use crate::surface::Surface;
+use crate::touch::{self, Keyboard};
 use extensions::{Command, Launch};
 use field::Field;
 pub use hook::set_enabled;
@@ -33,7 +34,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use view::{COLUMNS, Direction, HEIGHT, Look, Page, Painter, Pictures, RADIUS, ROWS, View, WIDTH};
+use view::{COLUMNS, Direction, HEIGHT, Look, Page, Painter, Pictures, RADIUS, ROW, ROWS, SEARCH, View, WIDTH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
@@ -50,6 +51,8 @@ const FRESH: Duration = Duration::from_secs(30);
 const WM_TOGGLE: u32 = WM_APP + 1;
 /// A background thread has found something.
 const WM_FOUND: u32 = WM_APP + 2;
+/// The on-screen keyboard came or went.
+const WM_KEYBOARD: u32 = WM_APP + 3;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -164,6 +167,10 @@ struct Menu {
     /// What had focus before.
     previous: HWND,
     last_mouse: POINT,
+    /// How far a swipe has been followed, in pixels from the top of the screen.
+    swiped_to: i32,
+    /// Missing if Windows doesn't have it.
+    keyboard: Option<Keyboard>,
 }
 
 thread_local! {
@@ -202,6 +209,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_LBUTTONUP => {
             with_menu(|menu| {
+                if touch::is_touch() && menu.is_on_search(at) {
+                    menu.show_keyboard();
+                }
                 if let Some(index) = menu.item_at(at) {
                     menu.choose(Some(index));
                     menu.act(index, false);
@@ -211,6 +221,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_RBUTTONUP => show_options(hwnd, at),
         WM_MOUSEWHEEL => {
             with_menu(|menu| menu.scroll(if (wp.0 >> 16) as i16 > 0 { -3 } else { 3 }));
+        }
+        WM_GESTURE => {
+            let Some((y, is_new)) = touch::swipe(lp) else {
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            };
+            with_menu(|menu| menu.swiped(y, is_new));
+        }
+        WM_KEYBOARD => {
+            with_menu(|menu| if is_open() { menu.draw() });
         }
         WM_DPICHANGED => {} // placed when it opens
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -338,6 +357,7 @@ impl Menu {
             )?
         };
         peek::exempt(hwnd);
+        let _ = touch::watch_swipes(hwnd);
 
         let (sender, found) = channel();
         let window = hwnd.0 as isize;
@@ -400,6 +420,8 @@ impl Menu {
             half_character: None,
             previous: HWND::default(),
             last_mouse: POINT::default(),
+            swiped_to: 0,
+            keyboard: Keyboard::new(hwnd, WM_KEYBOARD).ok(),
         })
     }
 
@@ -447,6 +469,9 @@ impl Menu {
             return;
         }
         QUESTION.fetch_add(1, Ordering::Relaxed); // nobody waits for the answers now
+        if let Some(keyboard) = &self.keyboard {
+            keyboard.hide();
+        }
         unsafe {
             if give_back && !self.previous.is_invalid() {
                 let _ = SetForegroundWindow(self.previous);
@@ -684,7 +709,14 @@ impl Menu {
             }
         };
         let left = (screen.left + screen.right - pixels(WIDTH)) / 2;
-        let top = (screen.bottom - below - pixels(GAP + HEIGHT)).max(screen.top);
+        let mut bottom = screen.bottom - below;
+        // It can be on another screen.
+        if let Some(keyboard) = self.keyboard.as_ref().and_then(Keyboard::area)
+            && unsafe { IntersectRect(&mut RECT::default(), &keyboard, &screen) }.as_bool()
+        {
+            bottom = bottom.min(keyboard.top);
+        }
+        let top = (bottom - pixels(GAP + HEIGHT)).max(screen.top);
         let _ = surface.present(self.hwnd, left, top, 1.0);
         let area = RECT { left, top, right: left + surface.width, bottom: top + surface.height };
         if let Some(under) = &mut self.glass {
@@ -825,6 +857,30 @@ impl Menu {
             self.lay_out();
             self.get_pictures();
             self.draw();
+        }
+    }
+
+    /// Moves a longer list along with a finger.
+    fn swiped(&mut self, y: i32, is_new: bool) {
+        let Some(monitor) = self.monitor else { return };
+        if is_new {
+            self.swiped_to = y;
+        }
+        let row = ROW * monitor.dpi as f32 / 96.0;
+        let rows = ((self.swiped_to - y) as f32 / row) as i32;
+        if rows != 0 {
+            self.swiped_to -= (rows as f32 * row) as i32;
+            self.scroll(rows);
+        }
+    }
+
+    fn is_on_search(&self, (x, y): (i32, i32)) -> bool {
+        self.monitor.is_some_and(|monitor| SEARCH.contains(monitor.to_dips(x), monitor.to_dips(y)))
+    }
+
+    fn show_keyboard(&self) {
+        if let Some(keyboard) = &self.keyboard {
+            keyboard.show();
         }
     }
 

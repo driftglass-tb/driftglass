@@ -48,6 +48,8 @@
   .toast .picture { display: block; width: 100%; max-height: 170px; object-fit: cover; border-radius: 6px; margin-top: 8px; }
   .toast .times { display: flex; gap: 4px; margin-top: 9px; } .toast .times button { visibility: visible; flex: 1; font-size: 11.5px; padding: 4px 2px; }
   .toast time { position: absolute; top: 10px; right: 11px; font-size: 11px; color: var(--dim); } .toast:hover time { visibility: hidden; }
+  /* A finger can't hover, so these are always there, next to the time. */
+  @media (any-pointer: coarse) { .from button, .toast button, .toast:hover time { visibility: visible; } .toast time { right: 64px; } .toast b { padding-right: 110px; } }
   .toast .x, .toast .later { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; padding: 0; } .toast .later { right: 32px; font: 13px "Segoe Fluent Icons"; } .others { font-size: 12px; align-self: flex-start; }
   #calendar .month { gap: 3px 1px; } #calendar .month span { padding: 5px 0; } #calendar h2 { font-size: 13px; }
 </style>

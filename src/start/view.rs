@@ -18,14 +18,14 @@ pub const HEIGHT: f32 = 512.0;
 pub const RADIUS: f32 = 14.0;
 const PADDING: f32 = 16.0;
 const INSIDE: f32 = WIDTH - 2.0 * PADDING;
-const SEARCH: Rect = Rect { left: PADDING, top: PADDING, right: WIDTH - PADDING, bottom: 58.0 };
+pub const SEARCH: Rect = Rect { left: PADDING, top: PADDING, right: WIDTH - PADDING, bottom: 58.0 };
 /// Between the search box and the buttons at the bottom.
 const TOP: f32 = 70.0;
 const BOTTOM: f32 = 448.0;
 const HEADING: f32 = 28.0;
 const TILE: f32 = 84.0;
 pub const COLUMNS: usize = 6;
-const ROW: f32 = 42.0;
+pub const ROW: f32 = 42.0;
 /// How many rows fit.
 pub const ROWS: usize = 9;
 const BUTTON: f32 = 36.0;

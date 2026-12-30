@@ -127,6 +127,10 @@ Windows taskbar.
 | Hold **Win** | Bring out the docks |
 | **Ctrl+Alt+B** (can be changed) | Switch between the docks and the Windows taskbar |
 
+On a touchscreen, tap a hint to bring out the docks. They tuck away again when you tap an app
+on them, tap elsewhere, or after a few seconds. A long press is a right-click. In the Start menu, swipe
+to scroll, and tap the search box for the on-screen keyboard, if Windows is set to show it.
+
 Each app has one button, and dots under it mean that it has more than one window.
 
 Buttons also show what they do in Windows: small icons and numbers from apps, such as unread
