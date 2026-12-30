@@ -27,6 +27,7 @@ mod taskbar;
 mod timer;
 mod tray;
 mod tray_panel;
+mod update;
 mod watchdog;
 mod weather;
 mod widgets;
@@ -69,13 +70,24 @@ fn main() {
                 show_error(&error.to_string());
             }
         }
-        _ => {
-            let result = run();
-            taskbar::show();
-            if let Err(error) = result {
-                show_error(&format!("{error}\n\nThe Windows taskbar has been restored."));
+        // A new version, started by the one that it replaces.
+        [update::REPLACE] => {
+            if update::close_running() {
+                run_docks(true);
+            } else {
+                show_error("The update is ready, but the old version is still running. Right-click a dock and choose Exit, then start Driftglass again.");
             }
         }
+        _ => run_docks(false),
+    }
+}
+
+/// The docks, with the settings on top after an update.
+fn run_docks(updated: bool) {
+    let result = run(updated);
+    taskbar::show();
+    if let Err(error) = result {
+        show_error(&format!("{error}\n\nThe Windows taskbar has been restored."));
     }
 }
 
@@ -83,7 +95,7 @@ fn show_error(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Driftglass"), MB_ICONERROR) };
 }
 
-fn run() -> AnyResult<()> {
+fn run(updated: bool) -> AnyResult<()> {
     unsafe {
         // The handle is kept until the process exits.
         let _mutex = CreateMutexW(None, true, w!("Local\\Driftglass"))?;
@@ -97,6 +109,7 @@ fn run() -> AnyResult<()> {
         std::process::exit(0); // without touching the taskbar, which that one has hidden
     }
     renamed::take_over();
+    update::clean_up();
     let hwnd = bar::create()?;
 
     // Nothing is hidden until this is running.
@@ -105,6 +118,9 @@ fn run() -> AnyResult<()> {
     tray::start();
     weather::start();
     start::start();
+    if updated {
+        panel::open_settings(); // where it was started, and which now shows the new version
+    }
     bar::run(hwnd);
     Ok(())
 }

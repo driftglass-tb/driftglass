@@ -29,6 +29,16 @@ pub fn get_url(url: &str) -> Result<String> {
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>> {
+    get_any(url, PCWSTR::null(), MAX_REPLY)
+}
+
+/// The same for larger files, and for servers that want to know which app is asking.
+pub fn download(url: &str, most: usize) -> Result<Vec<u8>> {
+    get_any(url, w!("Driftglass"), most)
+}
+
+/// `agent` can be null, to not say which app this is.
+fn get_any(url: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>> {
     let rest = url.strip_prefix("https://");
     let rest = rest.ok_or_else(|| Error::new(E_FAIL, "The address must start with https://"))?;
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -38,17 +48,18 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>> {
         return Err(Error::new(E_FAIL, "That web address isn't supported"));
     }
     let path = path.split('#').next().unwrap_or_default();
-    request(host, &if path.starts_with('/') { path.to_string() } else { format!("/{path}") })
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    request(host, &path, agent, most)
 }
 
 pub fn get(host: &str, path: &str) -> Result<String> {
-    request(host, path).map(|reply| String::from_utf8_lossy(&reply).into_owned())
+    request(host, path, PCWSTR::null(), MAX_REPLY).map(|reply| String::from_utf8_lossy(&reply).into_owned())
 }
 
-fn request(host: &str, path: &str) -> Result<Vec<u8>> {
+fn request(host: &str, path: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>> {
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            PCWSTR::null(), // no app name
+            agent,
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -92,7 +103,7 @@ fn request(host: &str, path: &str) -> Result<Vec<u8>> {
                 return Ok(reply);
             }
             reply.extend_from_slice(&buffer[..read as usize]);
-            if reply.len() > MAX_REPLY {
+            if reply.len() > most {
                 return Err(Error::new(E_FAIL, "reply too large"));
             }
         }

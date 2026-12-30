@@ -133,7 +133,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     }
 }
 
-fn sha256(bytes: &[u8]) -> windows::core::Result<String> {
+pub fn sha256(bytes: &[u8]) -> windows::core::Result<String> {
     let hasher = HashAlgorithmProvider::OpenAlgorithm(&HashAlgorithmNames::Sha256()?)?;
     let hash = hasher.HashData(&CryptographicBuffer::CreateFromByteArray(bytes)?)?;
     Ok(CryptographicBuffer::EncodeToHexString(&hash)?.to_string())

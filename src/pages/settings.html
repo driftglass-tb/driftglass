@@ -117,11 +117,37 @@ function shortcutRow() {
   return row('Switch to the Windows taskbar', 'This shortcut goes there and back. Click it, then press a new one', button, 'hotkey keyboard keys');
 }
 
+/** Looks for a new version when asked, and then installs it. */
+function updateRow() {
+  let version = '';
+  const note = h('div', { class: 'note', role: 'status' }), button = h('button');
+  const say = (text, action, run, isMain = false) => {
+    note.textContent = text; button.textContent = action;
+    button.onclick = run ?? null; button.disabled = !run; button.classList.toggle('main', isMain);
+  };
+  const idle = text => say(text, 'Check for updates', check);
+  const check = async () => {
+    say(`You have version ${version}`, 'Checking…');
+    try {
+      const latest = JSON.parse(await call('checkUpdate'));
+      if (latest.newer) say(`Version ${latest.version} is available. You have ${version}`, 'Update and restart', install, true);
+      else idle(`Version ${version} is the latest`);
+    } catch (e) { idle(e.message); }
+  };
+  const install = async () => {
+    say('Downloading. The docks close for a moment, then come back', 'Updating…');
+    try { await call('installUpdate'); say('Restarting Driftglass', 'Restarting…'); } // which closes this window
+    catch (e) { idle(e.message); }
+  };
+  bound.push(options => { if (!version) { version = options.version; idle(`You have version ${version}`); } });
+  const notes = h('button', { class: 'plain dim', onclick: () => call('open', { target: 'https://github.com/driftglass-tb/driftglass/releases' }).catch(fail) }, 'What’s new ↗');
+  return row('Updates', note, h('div', { class: 'row' }, notes, button), 'update version release upgrade');
+}
+
 const general = () => [
   switchRow('login', 'Start at login', 'Opens Driftglass when you sign in to Windows', { terms: 'startup launch boot' }),
   shortcutRow(),
-  row('Updates', 'Download the latest installer and run it to update Driftglass',
-    h('button', { onclick: () => call('open', { target: 'https://github.com/driftglass-tb/driftglass/releases/latest' }).catch(fail) }, 'View latest release'), 'update version release'),
+  updateRow(),
 ];
 
 // ---------------------------------------------------------------- docks

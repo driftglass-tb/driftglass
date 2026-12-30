@@ -13,7 +13,7 @@ use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
 use crate::bar::press_keys;
 use crate::start::{catalog, extensions};
-use crate::{AnyResult, app_windows, autostart, bar, http, quick, timer, weather};
+use crate::{AnyResult, app_windows, autostart, bar, http, quick, timer, update, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
@@ -146,6 +146,10 @@ pub fn open_settings() {
         Ok(hwnd) => app_windows::activate(hwnd),
         Err(_) => toggle(SETTINGS.views[0]),
     }
+}
+
+pub fn are_settings_open() -> bool {
+    unsafe { FindWindowW(SETTINGS.class, None) }.is_ok()
 }
 
 /// When the docks exit, because there's nothing left to set.
@@ -580,6 +584,8 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             open_settings(); // which takes the focus, and so closes this
             done()
         }
+        "checkUpdate" => return in_background(hwnd, id, update::check),
+        "installUpdate" => return in_background(hwnd, id, update::install),
         "options" => Ok(options()),
         "setOption" => set_option(&text("name"), number("value")).map(|()| "null".into()),
         "profiles" => Ok(load_json("profiles.json").unwrap_or("{}".into())),
@@ -709,7 +715,7 @@ fn options() -> String {
     format!(
         "{{\"fullWidth\":{},\"login\":{},\"fullscreenTime\":{},\"timerSound\":{},\"startMenu\":{},\
          \"aimSpeed\":{},\"glassTint\":{},\"glass\":{},\"calendarFolded\":{},\"hotkey\":{},\
-         \"hotkeyModifiers\":{},\"hotkeyKey\":{}}}",
+         \"hotkeyModifiers\":{},\"hotkeyKey\":{},\"version\":{}}}",
         settings::load_style() == Style::Bar,
         autostart::is_enabled(),
         settings::fullscreen_time(),
@@ -722,6 +728,7 @@ fn options() -> String {
         quote(&hotkey.to_string()),
         hotkey.modifiers.0,
         hotkey.key,
+        quote(update::VERSION),
     )
 }
 
