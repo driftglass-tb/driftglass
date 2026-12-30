@@ -172,6 +172,13 @@ pub fn is_web_app(id: &str) -> bool {
     id_lower.starts_with("filips.firefoxpwa.") || is_guid() || is_edge() || is_chrome()
 }
 
+/// Whether a window of a Store app is from a program that shows those of other apps too, such
+/// as Edge for web apps. Both in lowercase.
+pub fn is_hosted(id: &str, program: &str) -> bool {
+    let hosts = ["\\msedge.exe", "\\applicationframehost.exe"];
+    id.contains('!') && hosts.iter().any(|host| program.ends_with(host))
+}
+
 /// The name of an app that's in the Start menu.
 pub fn name_of_app(id: &str) -> Option<String> {
     let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
@@ -278,5 +285,15 @@ mod tests {
             "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
         ];
         assert!(!others.into_iter().any(is_web_app));
+    }
+
+    #[test]
+    fn knows_store_apps_shown_by_another_program() {
+        let edge = "c:\\program files (x86)\\microsoft\\edge\\application\\msedge.exe";
+        let frame = "c:\\windows\\system32\\applicationframehost.exe";
+        assert!(is_hosted("1234example.webapp_abcdefghjkmnp!app", edge));
+        assert!(is_hosted("microsoft.windowscalculator_8wekyb3d8bbwe!app", frame));
+        assert!(!is_hosted("msedge.userdata.profile1", edge));
+        assert!(!is_hosted("example.app_abcdefghjkmnp!app", "c:\\program files\\windowsapps\\example.app\\app.exe"));
     }
 }
