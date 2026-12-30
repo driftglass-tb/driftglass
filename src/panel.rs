@@ -1,4 +1,4 @@
-//! The widgets panel and the quick settings: web pages in WebView2.
+//! The widgets panel, the quick settings and the settings window: web pages in WebView2.
 //!
 //! Each runs in its own process, so all of its memory is freed when it closes.
 //! The page asks for things by posting `{id, call, ...}` messages, and gets
@@ -13,7 +13,7 @@ use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
 use crate::bar::press_keys;
 use crate::start::{catalog, extensions};
-use crate::{AnyResult, autostart, bar, http, quick, timer, weather};
+use crate::{AnyResult, app_windows, autostart, bar, http, quick, timer, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
@@ -33,12 +33,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_K, VK_L, VK_LWIN, VK_N};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-/// One of the two windows this can be.
+/// One of the windows this can be.
 struct Kind {
     class: PCWSTR,
     title: PCWSTR,
@@ -48,7 +49,16 @@ struct Kind {
     /// In DIPs.
     width: f32,
     height: f32,
-    on_right: bool,
+    place: Place,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Panes above the docks, that close when something else is clicked.
+    Left,
+    Right,
+    /// An ordinary window, with a title bar and a button on the taskbar.
+    Window,
 }
 
 static WIDGETS: Kind = Kind {
@@ -59,17 +69,27 @@ static WIDGETS: Kind = Kind {
     views: &["widgets", "weather"],
     width: 764.0,
     height: 740.0,
-    on_right: false,
+    place: Place::Left,
 };
 static QUICK: Kind = Kind {
-    class: w!("DriftglassSettings"),
+    class: w!("DriftglassQuick"),
     title: w!("Quick settings"),
-    mutex: w!("Local\\DriftglassSettings"),
+    mutex: w!("Local\\DriftglassQuick"),
     page: include_str!("pages/quick.html"),
-    views: &["quick", "dock-settings", "notifications"],
+    views: &["quick", "notifications"],
     width: 364.0,
     height: 470.0, // the page then asks for what it needs
-    on_right: true,
+    place: Place::Right,
+};
+static SETTINGS: Kind = Kind {
+    class: w!("DriftglassSettings"),
+    title: w!("Driftglass settings"),
+    mutex: w!("Local\\DriftglassSettings"),
+    page: include_str!("pages/settings.html"),
+    views: &["settings"],
+    width: 980.0,
+    height: 720.0,
+    place: Place::Window,
 };
 // `PCWSTR` is a plain pointer to text that never changes.
 unsafe impl Sync for Kind {}
@@ -78,6 +98,8 @@ unsafe impl Sync for Kind {}
 const SIDE_GAP: f32 = 10.0;
 /// Leaves room for the docks.
 const BOTTOM_GAP: f32 = 80.0;
+/// The smallest that the settings window can be made.
+const MIN_SIZE: (f32, f32) = (720.0, 420.0);
 
 /// Background, as 0x00BBGGRR. Matches the page, so there's no flash.
 const BACKGROUND: COLORREF = COLORREF(0x001C1C1C);
@@ -111,10 +133,29 @@ thread_local! {
 }
 
 fn kind_of(view: &str) -> &'static Kind {
-    if QUICK.views.contains(&view) { &QUICK } else { &WIDGETS }
+    [&QUICK, &SETTINGS].into_iter().find(|kind| kind.views.contains(&view)).unwrap_or(&WIDGETS)
 }
 
-/// Called by the dock. Opens the window with `view`, switches to it, or closes it.
+fn is_window() -> bool {
+    KIND.get().place == Place::Window
+}
+
+/// Opens the settings window, or brings it to the front.
+pub fn open_settings() {
+    match unsafe { FindWindowW(SETTINGS.class, None) } {
+        Ok(hwnd) => app_windows::activate(hwnd),
+        Err(_) => toggle(SETTINGS.views[0]),
+    }
+}
+
+/// When the docks exit, because there's nothing left to set.
+pub fn close_settings() {
+    if let Ok(hwnd) = unsafe { FindWindowW(SETTINGS.class, None) } {
+        app_windows::close(hwnd);
+    }
+}
+
+/// Called by the dock. Opens the pane with `view`, switches to it, or closes it.
 pub fn toggle(view: &str) {
     unsafe {
         let kind = kind_of(view);
@@ -167,26 +208,31 @@ unsafe fn create_window(kind: &Kind) -> AnyResult<HWND> {
             .ok_or("Could not find the monitor.")?;
         let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
         let screen = monitor.bounds;
+        let is_window = kind.place == Place::Window;
         let room = screen.bottom - screen.top - pixels(BOTTOM_GAP + SIDE_GAP);
         let width = pixels(kind.width).min(screen.right - screen.left - 2 * pixels(SIDE_GAP));
         let height = pixels(kind.height).min(room);
 
-        let left = if kind.on_right {
-            screen.right - pixels(SIDE_GAP) - width
-        } else {
-            screen.left + pixels(SIDE_GAP)
+        let left = match kind.place {
+            Place::Left => screen.left + pixels(SIDE_GAP),
+            Place::Right => screen.right - pixels(SIDE_GAP) - width,
+            Place::Window => (screen.left + screen.right - width) / 2,
         };
+        let lowest = screen.bottom - pixels(BOTTOM_GAP) - height;
+        let top = if is_window { (screen.top + pixels(SIDE_GAP) + lowest) / 2 } else { lowest };
 
         let instance = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
+            hIcon: if is_window { icon() } else { HICON::default() },
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: CreateSolidBrush(BACKGROUND),
             lpszClassName: kind.class,
             ..Default::default()
         });
-        if settings::transparency_effects()
+        if !is_window
+            && settings::transparency_effects()
             && let Ok(maker) = GlassMaker::new()
             && let Ok(glass) = maker.make()
         {
@@ -196,13 +242,18 @@ unsafe fn create_window(kind: &Kind) -> AnyResult<HWND> {
         // Without a background of its own, so that the glass shows through.
         let glass_style =
             if has_glass() { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
+        let (style, more_style) = if is_window {
+            (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0))
+        } else {
+            (WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | glass_style)
+        };
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | glass_style,
+            more_style,
             kind.class,
             kind.title,
-            WS_POPUP | WS_CLIPCHILDREN,
+            style | WS_CLIPCHILDREN,
             left,
-            screen.bottom - pixels(BOTTOM_GAP) - height,
+            top,
             width,
             height,
             glass_hwnd,
@@ -219,6 +270,12 @@ unsafe fn create_window(kind: &Kind) -> AnyResult<HWND> {
             }
             Ok(())
         })?;
+        if is_window {
+            // The title bar in the colour of the page, so that they're one surface.
+            let color = BACKGROUND;
+            let value = (&raw const color).cast();
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, value, 4);
+        }
         // With glass, the page and the glass do the rounding, to match the docks.
         let corners = if has_glass() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let size = size_of_val(&corners) as u32;
@@ -229,6 +286,13 @@ unsafe fn create_window(kind: &Kind) -> AnyResult<HWND> {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4);
         Ok(hwnd)
     }
+}
+
+/// The app's icon, for the title bar and the taskbar. Nothing if that fails.
+fn icon() -> HICON {
+    let png = include_bytes!("../assets/icon.png");
+    let version = 0x0003_0000; // the only one there is
+    unsafe { CreateIconFromResourceEx(png, true, version, 64, 64, LR_DEFAULTCOLOR) }.unwrap_or_default()
 }
 
 /// Changes the height, in DIPs, keeping the bottom where it is.
@@ -254,9 +318,15 @@ fn resize(hwnd: HWND, height: f32) {
             let _ = glass.place(area, DOCK_RADIUS * scale, 1.0);
         }
     });
+}
+
+/// Makes the page as large as the window.
+fn fit_page(hwnd: HWND) {
     CONTROLLER.with_borrow(|controller| {
-        if let Some(controller) = controller {
-            let inside = RECT { left: 0, top: 0, right: width, bottom: height };
+        let mut inside = RECT::default();
+        if let Some(controller) = controller
+            && unsafe { GetClientRect(hwnd, &mut inside) }.is_ok()
+        {
             let _ = unsafe { controller.SetBounds(inside) };
         }
     });
@@ -367,7 +437,9 @@ fn create_webview(hwnd: HWND) -> AnyResult<()> {
         let page = KIND.get().page;
         let mut page = page
             .replacen("/* common.css */", include_str!("pages/common.css"), 1)
-            .replacen("/* common.js */", include_str!("pages/common.js"), 1);
+            .replacen("/* common.js */", include_str!("pages/common.js"), 1)
+            .replacen("/* controls.css */", include_str!("pages/controls.css"), 1)
+            .replacen("/* controls.js */", include_str!("pages/controls.js"), 1);
         let class = if has_glass() { "glass" } else { "" };
         let (tint, accent) = (settings::glass_tint(), Accent::load().css());
         let html = format!("<html class=\"{class}\" style=\"--tint: {tint}%; {accent}\">");
@@ -380,13 +452,26 @@ fn create_webview(hwnd: HWND) -> AnyResult<()> {
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_ACTIVATE => {
+        WM_ACTIVATE if !is_window() => {
             let losing_focus = wp.0 & 0xFFFF == WA_INACTIVE as usize;
             if losing_focus && READY.get() && !BUSY.get() {
                 close(hwnd);
             }
         }
         WM_SETFOCUS => focus_page(),
+        WM_SIZE if wp.0 != SIZE_MINIMIZED as usize => fit_page(hwnd),
+        WM_GETMINMAXINFO if is_window() => unsafe {
+            let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+            let limits = &mut *(lp.0 as *mut MINMAXINFO);
+            limits.ptMinTrackSize =
+                POINT { x: (MIN_SIZE.0 * scale) as i32, y: (MIN_SIZE.1 * scale) as i32 };
+        },
+        // Moved to a monitor with another scale: Windows says which size fits there.
+        WM_DPICHANGED if is_window() => unsafe {
+            let RECT { left, top, right, bottom } = *(lp.0 as *const RECT);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags);
+        },
         WM_SHOW_VIEW => {
             if VIEW.get() == wp.0 && !BUSY.get() {
                 close(hwnd);
@@ -490,6 +575,10 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         "fetch" => {
             let url = text("url");
             return in_background(hwnd, id, move || http::get_url(&url).map_err(|e| e.message()));
+        }
+        "openSettings" => {
+            open_settings(); // which takes the focus, and so closes this
+            done()
         }
         "options" => Ok(options()),
         "setOption" => set_option(&text("name"), number("value")).map(|()| "null".into()),
@@ -628,7 +717,7 @@ fn options() -> String {
         settings::own_start_menu(),
         settings::aim_speed(),
         settings::glass_tint(),
-        has_glass(),
+        settings::transparency_effects(),
         settings::calendar_folded(),
         quote(&hotkey.to_string()),
         hotkey.modifiers.0,

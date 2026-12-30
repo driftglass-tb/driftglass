@@ -9,6 +9,7 @@ mod notifications;
 mod quiet;
 mod snooze;
 mod stored;
+pub use stored::badges;
 mod wifi;
 
 use crate::panel::{Notifier, quote};

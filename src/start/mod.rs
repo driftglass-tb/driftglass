@@ -3,6 +3,7 @@
 //! It has a thread to itself, so the docks and the menu never wait for each other.
 //! Finding files and loading icons happens on two more.
 
+mod above;
 mod act;
 mod calc;
 pub mod catalog;
@@ -24,6 +25,7 @@ use crate::surface::Surface;
 use extensions::{Command, Launch};
 use field::Field;
 pub use hook::set_enabled;
+pub fn native_taskbar_pins() -> Vec<(String, String)> { sources::taskbar_pins() }
 use memory::Memory;
 use search::{Action, App, Entry, Icon, Power, Scope, Sources};
 use sources::{Files, Picture};

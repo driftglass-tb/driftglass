@@ -1,0 +1,34 @@
+[Version]
+Class=IEXPRESS
+SEDVersion=3
+[Options]
+PackagePurpose=InstallApp
+ShowInstallProgramWindow=0
+HideExtractAnimation=1
+UseLongFileName=1
+InsideCompressed=0
+CAB_FixedSize=0
+CAB_ResvCodeSigning=0
+RebootMode=N
+InstallPrompt=
+DisplayLicense=
+FinishMessage=
+TargetName=dist\Driftglass-Setup.exe
+FriendlyName=Driftglass Setup
+AppLaunched=powershell.exe -NoProfile -ExecutionPolicy Bypass -File setup-install.ps1
+PostInstallCmd=<None>
+AdminQuietInstCmd=
+UserQuietInstCmd=
+SourceFiles=SourceFiles
+[SourceFiles]
+SourceFiles0=dist\payload
+[SourceFiles0]
+%FILE0%=
+%FILE1%=
+%FILE2%=
+%FILE3%=
+[Strings]
+FILE0="driftglass.exe"
+FILE1="uninstall-driftglass.ps1"
+FILE2="setup-install.ps1"
+FILE3="app-version.txt"

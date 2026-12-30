@@ -28,19 +28,25 @@ notification pane and widgets, and is written in Rust and plain Win32.
 ## Contents
 
 [Install](#install) · [Docks](#docks) · [Start menu](#start-menu) ·
-[Quick settings](#quick-settings) · [Notifications](#notifications-and-calendar) ·
+[Quick settings](#quick-settings) · [Settings](#settings) · [Notifications](#notifications-and-calendar) ·
 [Widgets](#widgets-panel) · [Privacy](#privacy) · [Known limits](#known-limits) ·
 [How it works](#how-it-works) · [Development](#development)
 
 ## Install
 
-Download `driftglass.exe` from the
-[latest release](https://github.com/driftglass-tb/driftglass/releases/latest), put it in a
-folder where it can stay, and run it. There's no installer, and it needs Windows 11 on an
-ordinary (x64) PC.
+Download `Driftglass-Setup.exe` from the
+[latest release](https://github.com/driftglass-tb/driftglass/releases/latest) and run it.
+It installs Driftglass for your Windows account, adds Start Menu shortcuts and registers an
+uninstaller. It doesn't need administrator access. Driftglass needs Windows 11 on an ordinary
+(x64) PC. The release also includes `driftglass.exe` for portable use without installation.
 
-The file isn't signed, so Windows may warn about it the first time: choose **More info**, then
-**Run anyway**. If you'd rather not, build it yourself.
+To update an installed copy, choose **Get updates** from the Start Menu. Download and run the
+latest `Driftglass-Setup.exe`. The setup
+restores the Windows taskbar, closes the current copy, and replaces the app while keeping your
+settings and files.
+
+The files aren't signed, so Windows may warn about them the first time: choose **More info**,
+then **Run anyway**. If you'd rather not, build them yourself.
 
 ### Build it yourself
 
@@ -55,18 +61,32 @@ cargo build --release
 .\target\release\driftglass.exe
 ```
 
+To build the Windows installer as well, run:
+
+```powershell
+.\build-installer.ps1
+```
+
+It builds the release app and creates `dist\Driftglass-Setup.exe` with Windows' built-in
+IExpress tool.
+
+To publish a release, update the version in `Cargo.toml`, merge that change, then push a
+matching `v` tag to the merged commit (for example, `v0.1.0`). GitHub Actions builds the
+installer and portable executable and attaches both to a GitHub Release for that tag.
+
 ### Start, stop and remove
 
-To start it with Windows, right-click a dock, choose **Dock settings** and turn on
+To start it with Windows, right-click a dock, choose **Driftglass settings** and turn on
 **Start at login**.
 
 **To go back**, press **Ctrl+Alt+B** for the Windows taskbar, or right-click a dock and choose
 **Exit**. If the app ever crashes, a second small process brings the taskbar back. If it's
 still hidden after that, run `driftglass.exe --restore`.
 
-**To remove it**, turn off **Start at login**, exit, and delete the file. Its settings are
-in the registry under `HKEY_CURRENT_USER\Software\Driftglass`, and its files in
-`%APPDATA%\Driftglass` and `%LOCALAPPDATA%\Driftglass`.
+**To remove an installed copy**, use **Settings → Apps → Installed apps → Driftglass → Uninstall**.
+The uninstaller restores the Windows taskbar and removes the app and its Start Menu shortcuts.
+It keeps your settings and files in `%APPDATA%\Driftglass` and `%LOCALAPPDATA%\Driftglass`.
+For a portable copy, turn off **Start at login**, exit, and delete `driftglass.exe`.
 
 **If you used it as windows-task-bar**, exit that version, start `driftglass.exe`, and delete
 `taskbar-app.exe`. Your settings, pins and widgets come along.
@@ -84,7 +104,7 @@ the middle hint shows the time. To bring them back, do one of these:
 - Hold the Windows key.
 
 Over fullscreen apps only the middle hint stays. Click it to open the docks, or turn it off
-in the dock settings. There's also a full-width bar that's always visible, for those who
+in the settings. There's also a full-width bar that's always visible, for those who
 prefer it.
 
 ![A preview of the Calculator above its button on the dock](docs/preview.png)
@@ -95,13 +115,23 @@ prefer it.
 | **Hover** over an app | See live previews of its windows |
 | **Hover** over a preview | See that window at full size |
 | **Middle-click** an app | Close its window |
-| **Right-click** a dock | Open the dock settings or exit |
+| **Right-click** an app | Pin it to the taskbar, or unpin it later |
+| **Right-click** a dock | Open the settings or exit |
 | Click **^** | Open the tray icons, which work as usual |
 | Tap **Win** | Open the Start menu |
+
+Apps pinned to the Windows taskbar are also shown as pinned here when their shortcuts point
+to a local app. Right-clicking one here can hide it from Driftglass without changing the
+Windows taskbar.
 | Hold **Win** | Bring out the docks |
 | **Ctrl+Alt+B** (can be changed) | Switch between the docks and the Windows taskbar |
 
 Each app has one button, and dots under it mean that it has more than one window.
+
+Buttons also show what they do in Windows: small icons and numbers from apps, such as unread
+messages, and a red background when a window wants attention. When the docks are tucked away,
+the middle hint gets a red edge instead. To turn these off, use **Taskbar behaviours** in
+Windows' settings.
 
 ## Start menu
 
@@ -109,7 +139,7 @@ Each app has one button, and dots under it mean that it has more than one window
 
 Tapping the Windows key, or clicking the first button on the dock, opens our own start
 menu. Holding the key still brings out the docks, and shortcuts such as Win+E work as
-usual. **Ctrl+Esc** opens the start menu in Windows, and the dock settings can give the
+usual. **Ctrl+Esc** opens the start menu in Windows, and the settings can give the
 Windows key back to it.
 
 Just start typing to find apps, files (by name, from Windows' search index and the
@@ -140,16 +170,14 @@ Ctrl+Shift+Enter runs an app or command as administrator.
 - Arrow keys, Tab and Page Up/Down move around. Escape clears the text, then closes.
 - Restarting, shutting down and signing out have to be chosen twice.
 
-While an app that runs as administrator has focus, Windows doesn't let us see the keys, so
-the Windows key opens the start menu in Windows. Pins are kept in
-`%APPDATA%\Driftglass\start.txt`.
+Pins are kept in `%APPDATA%\Driftglass\start.txt`.
 
 ### Extensions
 
 Extensions add your own commands: open things, run scripts, search a site with a keyword, or
 list live results from a program in any language. Each is a folder with a small JSON file.
 
-**To add one**, choose **Extensions** in the dock settings, then **Browse catalog**. It has
+**To add one**, choose **Extensions** in the settings, then **Browse catalog**. It has
 the [approved extensions](extensions) in this project, and installs, updates and removes
 them with a click.
 
@@ -175,8 +203,18 @@ The arrow on a tile or slider opens more:
 There are also tiles for aeroplane mode, night light, dark mode, the microphone, the mobile
 hotspot, projecting, casting and live captions.
 
-**Dock settings** at the bottom has the app's own: the full-width bar, the start menu,
-starting at login, the shortcut, how easily the dock opens and how dark the glass is.
+**Driftglass settings** at the bottom opens the app's own.
+
+## Settings
+
+Right-click a dock and choose **Driftglass settings**. They open in a window of their own,
+with a search, and everything you change is saved and applied at once:
+
+- **General**: starting at login, and the shortcut for the Windows taskbar.
+- **Docks**: floating or full-width, how dark the glass is and how easily they open.
+- **Start menu** and **Extensions**.
+- **Notifications & timers**: the calendar and the alarm sound.
+- **Profiles & backup**: save setups under a name, or export them to a file.
 
 ## Notifications and calendar
 
@@ -230,11 +268,13 @@ Searching the web from the Start menu opens your browser, and only when you choo
 
 ## Known limits
 
-- While an app that runs as administrator has focus, holding or tapping the Windows key may do
-  what it does in Windows, because Windows hides the keys from other programs then.
+- Windows hides the keys from us while an app that runs as administrator has focus. So pressing
+  the Windows key takes the focus from it until the key is let go or another one is pressed. A
+  fullscreen game that runs as administrator may minimize because of that.
 - Some things rely on parts of Windows that Microsoft doesn't document, and could stop working
   after an update: switching night light and do not disturb, choosing the sound output,
-  showing a window at full size from its preview, and the pictures and links of notifications.
+  showing a window at full size from its preview, the badges on apps, and the pictures and links
+  of notifications.
 - Many programs made with Electron don't say what a notification is about, so clicking one
   here only opens the app.
 - The docks and the Start menu can't be read by screen readers yet.
@@ -248,7 +288,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 |---|---|
 | Main | The docks, previews, tray and Start menu |
 | `--watchdog` | Brings the Windows taskbar back if the main one stops unexpectedly |
-| `--panel` | Quick settings, notifications or widgets, in WebView2. Ends when the panel closes |
+| `--panel` | Quick settings, notifications, widgets or the settings window, in WebView2. Ends when that closes |
 | `--timer` | A floating timer |
 
 | Code | What's in it |
@@ -257,8 +297,9 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
-| `src/panel.rs`, `src/pages/` | The WebView2 window and its pages, in plain HTML, CSS and JavaScript |
+| `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |
+| `src/status.rs` | Badges on apps, and windows that want attention |
 | `src/tray.rs`, `taskbar.rs`, `watchdog.rs` | Taking over from the Windows taskbar, and giving it back |
 
 ## Development

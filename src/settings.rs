@@ -14,6 +14,8 @@ const KEY: PCWSTR = w!("Software\\Driftglass");
 /// Windows' own colour settings.
 const THEME: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+/// Windows' own settings for its taskbar.
+const TASKBAR: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
 const STYLE: PCWSTR = w!("FullWidthBar");
 const TIMER_X: PCWSTR = w!("TimerX");
 const TIMER_Y: PCWSTR = w!("TimerY");
@@ -27,6 +29,8 @@ const TIMER_SILENT: PCWSTR = w!("TimerSilent");
 const NO_FULLSCREEN_TIME: PCWSTR = w!("HideTimeInFullscreen");
 /// Only present while we have changed the Windows taskbar's own setting.
 const ORIGINAL_AUTO_HIDE: PCWSTR = w!("OriginalAutoHide");
+const PINS: PCWSTR = w!("PinnedApps");
+const NATIVE_UNPINS: PCWSTR = w!("UnpinnedNativeApps");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
@@ -50,6 +54,16 @@ pub fn save_style(style: Style) {
 /// Windows' own "Transparency effects" setting.
 pub fn transparency_effects() -> bool {
     read_from(THEME, w!("EnableTransparency")) != Some(0)
+}
+
+/// Windows' own "Show badges on taskbar apps" setting.
+pub fn badges() -> bool {
+    read_from(TASKBAR, w!("TaskbarBadges")) != Some(0)
+}
+
+/// Windows' own "Show flashing on taskbar apps" setting.
+pub fn flashing() -> bool {
+    read_from(TASKBAR, w!("TaskbarFlashing")) != Some(0)
 }
 
 /// Whether Windows and its apps are dark.
@@ -176,6 +190,42 @@ pub fn timer_position() -> Option<(i32, i32)> {
 pub fn save_timer_position(x: i32, y: i32) {
     write(TIMER_X, x as u32);
     write(TIMER_Y, y as u32);
+}
+
+/// Apps kept on the taskbar when they have no open windows.
+pub fn pinned_apps() -> Vec<String> {
+    read_string_list(PINS)
+}
+
+pub fn unpinned_native_apps() -> Vec<String> {
+    read_string_list(NATIVE_UNPINS)
+}
+
+fn read_string_list(name: PCWSTR) -> Vec<String> {
+    let mut data = vec![0u16; 32768];
+    let mut size = (data.len() * 2) as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, KEY, name, RRF_RT_REG_MULTI_SZ, None,
+            Some(data.as_mut_ptr().cast()), Some(&mut size))
+    };
+    if result.is_err() { return Vec::new(); }
+    data.split(|unit| *unit == 0).take_while(|part| !part.is_empty())
+        .map(String::from_utf16_lossy).collect()
+}
+
+pub fn save_pinned_apps(apps: &[String]) {
+    save_string_list(PINS, apps);
+}
+
+pub fn save_unpinned_native_apps(apps: &[String]) {
+    save_string_list(NATIVE_UNPINS, apps);
+}
+
+fn save_string_list(name: PCWSTR, apps: &[String]) {
+    let mut data: Vec<u16> = apps.iter().flat_map(|app| app.encode_utf16().chain(std::iter::once(0))).collect();
+    data.push(0);
+    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, KEY, name, REG_MULTI_SZ.0,
+        Some(data.as_ptr().cast()), (data.len() * 2) as u32) };
 }
 
 pub fn original_auto_hide() -> Option<bool> {

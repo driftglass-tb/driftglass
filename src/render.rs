@@ -28,6 +28,9 @@ const ACTIVE: D2D1_COLOR_F = grey(1.0, 0.14);
 
 const METER_TRACK: D2D1_COLOR_F = grey(1.0, 0.18);
 const WARNING: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 0.45, b: 0.35, a: 1.0 };
+/// Behind the button of an app that wants attention, and on what's left of the dock.
+const ATTENTION: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.93, g: 0.22, b: 0.2, a: 0.5 };
+const ATTENTION_LINE: D2D1_COLOR_F = D2D1_COLOR_F { r: 1.0, g: 0.38, b: 0.35, a: 1.0 };
 /// Meters turn to the warning colour from here.
 const BUSY: f32 = 0.9;
 
@@ -46,6 +49,8 @@ pub struct View<'a> {
     pub date: &'a str,
     pub widgets: &'a Widgets,
     pub accent: D2D1_COLOR_F,
+    /// For text on top of it.
+    pub on_accent: D2D1_COLOR_F,
     /// A preview is showing, so the hovered window's name is there already.
     pub previewing: bool,
     /// How dark to make the frosted glass behind the dock, if there is any.
@@ -60,6 +65,7 @@ pub struct Renderer {
     centered: IDWriteTextFormat,
     symbol: IDWriteTextFormat,
     small_symbol: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
     centered_title: IDWriteTextFormat,
     emoji: IDWriteTextFormat,
     target: Option<Target>,
@@ -85,6 +91,7 @@ impl Renderer {
                 centered_title,
                 clock: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 centered: format(w!("Segoe UI"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                badge: format(w!("Segoe UI Semibold"), 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 small_symbol: format(w!("Segoe Fluent Icons"), 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 symbol: format(w!("Segoe Fluent Icons"), 16.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 emoji: format(w!("Segoe UI Emoji"), 20.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -106,7 +113,9 @@ impl Renderer {
             // Start again from nothing, including images tied to the old target.
             self.target = None;
             *surface = None;
-            tasks.iter_mut().for_each(|task| task.bitmap = None);
+            for task in tasks.iter_mut() {
+                (task.bitmap, task.status.badge_bitmap) = (None, None);
+            }
             self.try_draw(surface, dpi, tasks, view)?;
         }
         Ok(surface.as_ref().expect("drawn above"))
@@ -228,10 +237,13 @@ impl Renderer {
                 }
                 Kind::Hint { bump } => {
                     let bump = bump.map(d2d);
+                    // Only the main one has a bump, and the apps.
+                    let attention = bump.is_some() && tasks.iter().any(|task| task.status.attention);
+                    let border = if attention { &ATTENTION_LINE } else { &HINT_BORDER };
                     // Both borders first, so that the insides join into one shape.
-                    target.fill(panel, 4.0, &HINT_BORDER);
+                    target.fill(panel, 4.0, border);
                     if let Some(bump) = bump {
-                        target.fill(bump, 9.0, &HINT_BORDER);
+                        target.fill(bump, 9.0, border);
                     }
                     target.fill(inset(panel, 1.0), 3.0, &HINT_BACKGROUND);
                     if let Some(bump) = bump {
@@ -255,7 +267,9 @@ impl Renderer {
         let button = rect(cell.left + 2.0, cell.top + 4.0, cell.right - 2.0, cell.bottom - 4.0);
         let is_active = matches!(item, Item::Task(i) if tasks[i].has(view.active));
         let radius = if view.layout.kind == Kind::Dock { 10.0 } else { 4.0 };
-        if is_active {
+        if matches!(item, Item::Task(i) if tasks[i].status.attention) {
+            target.fill(button, radius, &ATTENTION);
+        } else if is_active {
             target.fill(button, radius, &ACTIVE);
         }
         if view.hover == Some(item) {
@@ -305,31 +319,57 @@ impl Renderer {
                 let top = middle - size / 2.0;
                 let icon = rect(left, top, left + size, top + size);
                 draw_icon(target, task, icon);
+                self.draw_badge(target, task, icon, view);
                 if show_title {
                     let area = rect(icon.right + 8.0, button.top, cell.right - 10.0, button.bottom);
                     target.text(task.title(), &self.title, area);
                 }
-                if is_active {
-                    let half = 8f32.min(cell.width() / 4.0);
-                    let bottom = button.bottom;
-                    let line = rect(center - half, bottom - 3.0, center + half, bottom);
-                    target.fill(line, 1.5, &view.accent);
-                }
-                // More than one window: a dot next to the line, or two without one.
-                if task.windows.len() > 1 {
-                    let bottom = button.bottom;
-                    let dot = |x: f32, color| {
-                        target.fill(rect(x - 1.5, bottom - 3.0, x + 1.5, bottom), 1.5, color);
-                    };
-                    if is_active {
-                        dot(center + 8f32.min(cell.width() / 4.0) + 4.0, &view.accent);
-                    } else {
-                        dot(center - 3.0, &DIM);
-                        dot(center + 3.0, &DIM);
+                let status = match task.status.attention {
+                    true => &ATTENTION_LINE,
+                    false if is_active => &view.accent,
+                    false => &DIM,
+                };
+                match task.windows.len() {
+                    1 => {
+                        let dot = rect(center - 1.5, button.bottom - 3.0, center + 1.5, button.bottom);
+                        target.fill(dot, 1.5, status);
                     }
+                    2 => {
+                        let line = rect(center - 5.0, button.bottom - 3.0, center + 5.0, button.bottom);
+                        target.fill(line, 1.5, status);
+                    }
+                    3.. => {
+                        let dot = rect(center - 7.0, button.bottom - 3.0, center - 4.0, button.bottom);
+                        let line = rect(center - 1.0, button.bottom - 3.0, center + 7.0, button.bottom);
+                        target.fill(dot, 1.5, status);
+                        target.fill(line, 1.5, status);
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+
+    /// The app's own small icon, or else a number, over the corner of its icon.
+    fn draw_badge(&self, target: &Target, task: &mut Task, icon: D2D_RECT_F, view: &View) {
+        // Sticks out a bit, to hide less of the icon.
+        const OVER: f32 = 4.0;
+        let size = (icon.right - icon.left) / 2.0;
+        let (right, bottom) = (icon.right + OVER, icon.bottom + OVER / 2.0);
+        let status = &mut task.status;
+        if status.badge.is_some() {
+            let area = rect(right - size, bottom - size, right, bottom);
+            return draw_image(target, &status.badge, &mut status.badge_bitmap, area);
+        }
+        let Some(number) = &status.number else { return };
+        let (width, height) = match number.chars().count() {
+            0 => (8.0, 8.0),
+            1 => (14.0, 14.0),
+            count => (8.0 + 6.0 * count as f32, 14.0),
+        };
+        let area = rect(right - width, bottom - height, right, bottom);
+        target.fill(area, height / 2.0, &view.accent);
+        target.colored_text(number, &self.badge, area, &view.on_accent);
     }
 
     fn draw_meter(

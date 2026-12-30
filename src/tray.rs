@@ -7,7 +7,7 @@
 //!
 //! It has its own thread, because apps wait for the answer.
 
-use crate::taskbar;
+use crate::{status, taskbar};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
@@ -54,8 +54,8 @@ struct IconMessage {
 /// An icon we own a copy of.
 pub struct OwnedIcon(isize);
 impl OwnedIcon {
-    fn copy(handle: u32) -> Option<Arc<Self>> {
-        let icon = unsafe { CopyIcon(HICON(handle as usize as _)) }.ok()?;
+    pub fn copy(icon: HICON) -> Option<Arc<Self>> {
+        let icon = unsafe { CopyIcon(icon) }.ok()?;
         Some(Arc::new(Self(icon.0 as isize)))
     }
     pub fn handle(&self) -> HICON {
@@ -218,6 +218,7 @@ pub fn start() {
         // From apps with fewer rights, such as those from the Store.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+        let _ = status::listen(hwnd); // without it there are just no badges
         go_first(hwnd);
         SetTimer(Some(hwnd), 1, CHECK_MS, None);
 
@@ -326,7 +327,7 @@ fn apply(message: &IconMessage) -> bool {
                 icon.callback = sent.callback;
             }
             if has(NIF_ICON) {
-                icon.icon = OwnedIcon::copy(sent.icon);
+                icon.icon = OwnedIcon::copy(HICON(sent.icon as usize as _));
             }
             if has(NIF_TIP) {
                 let end = sent.tip.iter().position(|&c| c == 0).unwrap_or(sent.tip.len());

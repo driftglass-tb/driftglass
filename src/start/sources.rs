@@ -269,6 +269,29 @@ fn recent_links() -> Vec<PathBuf> {
     links.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Launch targets from shortcuts Windows keeps pinned to its taskbar.
+pub fn taskbar_pins() -> Vec<(String, String)> {
+    let Ok(roaming) = std::env::var("APPDATA") else { return Vec::new() };
+    let folder = Path::new(&roaming).join(
+        "Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar",
+    );
+    let mut pins: Vec<(String, String)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| file.path().extension().is_some_and(|kind| kind.eq_ignore_ascii_case("lnk")))
+        .filter_map(|file| {
+            let path = file.path();
+            let target = target_of(&path)?;
+            let title = path.file_stem()?.to_string_lossy().into_owned();
+            Some((target.to_string_lossy().to_lowercase(), title))
+        })
+        .collect();
+    pins.sort_by(|a, b| a.0.cmp(&b.0));
+    pins.dedup_by(|a, b| a.0 == b.0);
+    pins
+}
+
 /// `None` if it's gone. Network places are left out, because they can take very long.
 fn target_of(link: &Path) -> Option<PathBuf> {
     unsafe {

@@ -3,7 +3,7 @@
 An extension adds commands to the Start menu. It's a folder with an `extension.json`, and
 any scripts or programs it needs. There's nothing to compile or install.
 
-**To start one**, open **Dock settings**, choose **Extensions**, type a name and press
+**To start one**, open **Driftglass settings**, choose **Extensions**, type a name and press
 **Create**. That makes a working example and opens its folder:
 
 ```

@@ -21,6 +21,7 @@ mod renamed;
 mod render;
 mod settings;
 mod start;
+mod status;
 mod surface;
 mod taskbar;
 mod timer;
@@ -56,7 +57,7 @@ fn main() {
             taskbar::show();
         }
         ["--watchdog", pid] => watchdog::run(pid.parse().unwrap_or(0)),
-        // The widgets panel or the settings window, opened by the dock.
+        // The panes and the settings window, opened by the dock.
         ["--panel", view] => {
             if let Err(error) = panel::run(view) {
                 show_error(&error.to_string());

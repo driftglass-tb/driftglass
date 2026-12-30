@@ -1,4 +1,4 @@
-/* Shared by the widgets panel and the settings window. */
+/* Shared by all the pages. */
   :root { color-scheme: dark; --bg: #1c1c1c; --card: #292929; --line: #ffffff1f; --soft: #ffffff14;
           --text: #fff; --dim: #ffffffa6; --accent: #60cdff; --on-accent: #121212; --bad: #ff7359; }
   /* Frosted glass behind the window, to match the docks. Cards are darker, for reading. */
