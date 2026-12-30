@@ -890,6 +890,9 @@ impl Bar {
     }
 
     fn hide_preview(&mut self) {
+        if self.preview.app().is_none() {
+            return; // asked on every tick while the mouse is on an app that isn't open
+        }
         self.preview.hide();
         self.docks[MAIN].needs_redraw = true; // the name can be back
     }
@@ -897,8 +900,9 @@ impl Bar {
     fn show_preview(&mut self, app: &str) {
         let Some(monitor) = self.monitor else { return };
         let layout = self.layout(MAIN, &monitor);
-        let Some(index) = self.tasks.iter().position(|task| task.app == app) else {
-            return self.hide_preview();
+        let has_windows = |task: &Task| task.app == app && !task.windows.is_empty();
+        let Some(index) = self.tasks.iter().position(has_windows) else {
+            return self.hide_preview(); // just the name
         };
         let Some((_, cell)) = layout.items.iter().find(|(item, _)| *item == Item::Task(index)) else {
             return;
