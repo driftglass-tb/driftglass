@@ -178,8 +178,8 @@ Extensions add your own commands: open things, run scripts, search a site with a
 list live results from a program in any language. Each is a folder with a small JSON file.
 
 **To add one**, choose **Extensions** in the settings, then **Browse catalog**. It has
-the [approved extensions](extensions) in this project, and installs, updates and removes
-them with a click.
+the [approved extensions](extensions), and installs, updates and removes them with a click.
+Each comes from its own repository, in the version that was approved.
 
 **To make one**, type a name there and press **Create**. [Writing extensions](docs/extensions.md)
 explains the rest, and how to get it into the catalog.

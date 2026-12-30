@@ -1,7 +1,8 @@
-//! The catalog of approved extensions: the `extensions` folder of this project on GitHub.
+//! The catalog of approved extensions: `extensions/catalog.json` of this project on GitHub.
 //!
-//! Whatever is merged there can be installed from the settings. `catalog.json` lists it,
-//! with a checksum of every file, and a test keeps that list up to date.
+//! It lists each one with its home repository, the commit that was approved and a checksum
+//! of every file. Installing gets the files from that commit, and only if they match. A
+//! test writes the list, and checks it against the repositories.
 
 use super::extensions::{self, MANIFEST};
 use crate::http;
@@ -12,20 +13,31 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::UI::Shell::*;
 use windows::core::{HSTRING, PCWSTR};
 
-const ADDRESS: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions";
-const LIST: &str = "catalog.json";
+const GITHUB: &str = "https://raw.githubusercontent.com";
+const LIST: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions/catalog.json";
 /// In the folder of what was installed from here: which files it got.
 const RECEIPT: &str = ".catalog";
 const MOST_FILES: usize = 20;
 
 struct Item {
     id: String,
+    /// Its home on GitHub, as `owner/name`.
+    repo: String,
+    commit: String,
+    /// Where it is in there. Empty if that's not in a folder.
+    folder: String,
     /// Name and checksum.
     files: Vec<(String, String)>,
     json: JsonObject,
 }
 
 impl Item {
+    /// Of one of its files, as it was in the approved commit.
+    fn address(&self, name: &str) -> String {
+        let folder = if self.folder.is_empty() { String::new() } else { format!("{}/", self.folder) };
+        format!("{GITHUB}/{}/{}/{folder}{name}", self.repo, self.commit)
+    }
+
     fn receipt(&self) -> String {
         self.files.iter().map(|(name, hash)| format!("{hash} {name}\n")).collect()
     }
@@ -43,15 +55,14 @@ impl Item {
     }
 }
 
-/// Gets a file of the catalog.
-fn fetch(path: &str) -> Result<Vec<u8>, String> {
-    // For trying out changes to the catalog before they're merged.
+/// Gets the list, or a file of an extension.
+fn fetch(address: &str) -> Result<Vec<u8>, String> {
+    // For trying out changes to the list before they're merged.
     #[cfg(debug_assertions)]
-    if let Some(folder) = std::env::var_os("DRIFTGLASS_CATALOG") {
-        return std::fs::read(Path::new(&folder).join(path)).map_err(|error| error.to_string());
+    if let (LIST, Some(file)) = (address, std::env::var_os("DRIFTGLASS_CATALOG")) {
+        return std::fs::read(file).map_err(|error| error.to_string());
     }
-    http::get_bytes(&format!("{ADDRESS}/{path}"))
-        .map_err(|error| format!("Could not reach the catalog: {}", error.message()))
+    http::get_bytes(address).map_err(|error| format!("Could not reach the catalog: {}", error.message()))
 }
 
 /// Everything in it as JSON, each with a `state`: new, installed, update, or yours if there's
@@ -90,9 +101,9 @@ fn install_in(
     // Nothing is written until everything has arrived.
     let mut files = Vec::new();
     for (name, hash) in &item.files {
-        let bytes = fetch(&format!("{id}/{name}"))?;
+        let bytes = fetch(&item.address(name))?;
         if sha256(&bytes).map_err(|error| error.message())? != *hash {
-            return Err("A file isn't the one that was approved. Try again in a few minutes.".into());
+            return Err("A file isn't the one that was approved, so nothing was installed.".into());
         }
         files.push((name, bytes));
     }
@@ -150,6 +161,16 @@ fn is_file_name(name: &str) -> bool {
     (1..=60).contains(&name.len()) && !name.starts_with('.') && !name.ends_with('.') && name.chars().all(is_fine)
 }
 
+/// A repository as `owner/name`.
+fn is_repo(repo: &str) -> bool {
+    repo.split('/').count() == 2 && repo.split('/').all(is_file_name)
+}
+
+/// In full, because a branch or tag can get other files later.
+fn is_commit(commit: &str) -> bool {
+    commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Skips what this version doesn't understand.
 fn read(list: &[u8]) -> Result<Vec<Item>, String> {
     let json = JsonObject::Parse(&HSTRING::from(&*String::from_utf8_lossy(list)));
@@ -160,19 +181,24 @@ fn read(list: &[u8]) -> Result<Vec<Item>, String> {
 }
 
 fn read_item(json: JsonObject) -> Option<Item> {
-    let id = json.GetNamedString(&HSTRING::from("id")).ok()?.to_string();
+    let text = |json: &JsonObject, name: &str| json.GetNamedString(&HSTRING::from(name)).ok().map(|text| text.to_string());
+    let (id, repo, commit) = (text(&json, "id")?, text(&json, "repo")?, text(&json, "commit")?);
+    let folder = text(&json, "folder").unwrap_or_default();
     let list = json.GetNamedArray(&HSTRING::from("files")).ok()?;
     let mut files = Vec::new();
     for index in 0..list.Size().ok()? {
         let file = list.GetObjectAt(index).ok()?;
-        let text = |name: &str| file.GetNamedString(&HSTRING::from(name)).ok().map(|text| text.to_string());
-        files.push((text("name")?, text("sha256")?));
+        // Nothing matches a checksum that's missing.
+        files.push((text(&file, "name")?, text(&file, "sha256").unwrap_or_default()));
     }
     let is_fine = is_id(&id)
+        && is_repo(&repo)
+        && is_commit(&commit)
+        && (folder.is_empty() || folder.split('/').all(is_file_name))
         && files.len() <= MOST_FILES
         && files.iter().all(|(name, _)| is_file_name(name))
         && files.iter().any(|(name, _)| name == MANIFEST);
-    is_fine.then_some(Item { id, files, json })
+    is_fine.then_some(Item { id, repo, commit, folder, files, json })
 }
 
 #[cfg(test)]
@@ -182,24 +208,47 @@ mod tests {
     use std::cell::Cell;
     use std::path::PathBuf;
 
-    fn catalog() -> PathBuf {
+    /// The extensions that have this repository as their home.
+    fn own() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions")
     }
-    fn local(path: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(catalog().join(path)).map_err(|error| error.to_string())
+    fn saved() -> String {
+        std::fs::read_to_string(own().join("catalog.json")).unwrap()
+    }
+    fn temporary(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("driftglass-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
     }
 
-    /// What `catalog.json` should be. Panics for what can't be approved.
-    fn make() -> String {
+    /// Reads the whole list. Panics if something in it would be skipped.
+    fn read_all(list: &str) -> Vec<Item> {
+        let items = read(list.as_bytes()).unwrap();
+        let all = JsonObject::Parse(&HSTRING::from(list)).unwrap();
+        let count = all.GetNamedArray(&HSTRING::from("extensions")).unwrap().Size().unwrap();
+        assert_eq!(items.len(), count as usize, "one has an id, repo, commit, folder or file that isn't allowed");
+        items
+    }
+
+    /// What `catalog.json` should be, from the approved commits. Panics for what can't be approved.
+    fn make(folder: &Path) -> String {
+        let sources = read_all(&saved());
+        for item in &sources {
+            std::fs::create_dir_all(folder.join(&item.id)).unwrap();
+            for (name, _) in &item.files {
+                let address = item.address(name);
+                let bytes = http::get_bytes(&address).unwrap_or_else(|error| panic!("{address}: {}", error.message()));
+                std::fs::write(folder.join(&item.id).join(name), bytes).unwrap();
+            }
+        }
         let mut keywords = std::collections::HashMap::new();
         let mut items = Vec::new();
-        let mut all = extensions::all_in(&catalog());
+        let mut all = extensions::all_in(folder);
         all.sort_by(|a, b| a.id.cmp(&b.id));
-        let folders = std::fs::read_dir(catalog()).unwrap().flatten().filter(|entry| entry.path().is_dir());
-        assert_eq!(folders.count(), all.len(), "every folder needs an {MANIFEST}");
+        assert_eq!(sources.len(), all.len(), "two have the same id");
         for extension in all {
             let id = &extension.id;
-            assert!(is_id(id), "{id}: only small letters, digits and hyphens in the name of the folder");
+            let source = sources.iter().find(|item| item.id == *id).unwrap();
             assert!(extension.errors.is_empty(), "{id}: {:?}", extension.errors);
             for (what, text) in [
                 ("description", &extension.description),
@@ -212,18 +261,10 @@ mod tests {
                 let other = keywords.insert(command.keyword.to_lowercase(), id.clone());
                 assert!(other.is_none_or(|other| other == *id), "{id}: {} is already used", command.keyword);
             }
-            let mut names: Vec<String> = std::fs::read_dir(catalog().join(id))
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
+            let mut names: Vec<&String> = source.files.iter().map(|(name, _)| name).collect();
             names.sort();
-            assert!(names.len() <= MOST_FILES, "{id}: too many files");
             let files = names.iter().map(|name| {
-                assert!(is_file_name(name), "{id}: {name} has another kind of name");
-                let bytes = local(&format!("{id}/{name}")).expect("only files, no folders");
-                assert!(bytes.len() <= http::MAX_REPLY, "{id}: {name} is too large");
-                let is_text = !name.ends_with(".ico") && !name.ends_with(".exe");
-                assert!(!is_text || !bytes.contains(&b'\r'), "{id}: {name} needs Unix line endings");
+                let bytes = std::fs::read(folder.join(id).join(name)).unwrap();
                 format!("        {{ \"name\": {}, \"sha256\": \"{}\" }}", quote(name), sha256(&bytes).unwrap())
             });
             let files: Vec<String> = files.collect();
@@ -232,10 +273,14 @@ mod tests {
                 format!("        {{ \"title\": {title}, \"keyword\": {keyword} }}")
             });
             items.push(format!(
-                "    {{\n      \"id\": {},\n      \"name\": {},\n      \"description\": {},\n      \
+                "    {{\n      \"id\": {},\n      \"repo\": {},\n      \"commit\": {},\n      \"folder\": {},\n      \
+                 \"name\": {},\n      \"description\": {},\n      \
                  \"version\": {},\n      \"author\": {},\n      \"runsPrograms\": {},\n      \
                  \"commands\": [\n{}\n      ],\n      \"files\": [\n{}\n      ]\n    }}",
                 quote(id),
+                quote(&source.repo),
+                quote(&source.commit),
+                quote(&source.folder),
                 quote(&extension.name),
                 quote(&extension.description),
                 quote(&extension.version),
@@ -248,33 +293,44 @@ mod tests {
         format!("{{\n  \"extensions\": [\n{}\n  ]\n}}\n", items.join(",\n"))
     }
 
-    /// Checks everything in the catalog. `UPDATE_CATALOG=1` writes the list again.
     #[test]
-    fn the_catalog_is_up_to_date() {
-        let list = make();
-        if std::env::var_os("UPDATE_CATALOG").is_some() {
-            std::fs::write(catalog().join(LIST), &list).unwrap();
+    fn the_catalog_can_be_read() {
+        for item in read_all(&saved()) {
+            assert!(item.files.iter().all(|(_, hash)| hash.len() == 64), "{}: a file has no checksum", item.id);
         }
-        let now = String::from_utf8(local(LIST).unwrap_or_default()).unwrap();
-        assert!(now == list, "run `cargo test catalog` with UPDATE_CATALOG=1, and commit {LIST}");
-        assert_eq!(read(list.as_bytes()).unwrap().len(), extensions::all_in(&catalog()).len());
+    }
+
+    /// Checks the catalog against the repositories: `cargo test the_catalog_matches -- --ignored`.
+    /// `UPDATE_CATALOG=1` writes the list again.
+    #[test]
+    #[ignore = "downloads every extension"]
+    fn the_catalog_matches_the_repositories() {
+        let folder = temporary("approved");
+        let list = make(&folder);
+        let _ = std::fs::remove_dir_all(folder);
+        if std::env::var_os("UPDATE_CATALOG").is_some() {
+            std::fs::write(own().join("catalog.json"), &list).unwrap();
+        }
+        assert!(saved() == list, "run this with UPDATE_CATALOG=1, and commit catalog.json");
     }
 
     #[test]
     fn installs_and_updates() {
-        let folder = std::env::temp_dir().join(format!("driftglass-catalog-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = temporary("catalog");
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let file = format!("https://raw.githubusercontent.com/someone/tools/{commit}/start/a/extension.json");
         let sum = |text: &str| sha256(text.as_bytes()).unwrap();
         let (old, new) = (r#"{"commands":[{"title":"a","copy":"1"}]}"#, r#"{"commands":[{"title":"b","copy":"2"}]}"#);
         let served = Cell::new(old);
         let approved = Cell::new(old);
-        let fetch = |path: &str| match path {
+        let fetch = |address: &str| match address {
             LIST => Ok(format!(
-                r#"{{"extensions":[{{"id":"a","files":[{{"name":"extension.json","sha256":"{}"}}]}}]}}"#,
+                r#"{{"extensions":[{{"id":"a","repo":"someone/tools","commit":"{commit}","folder":"start/a","files":[{{"name":"extension.json","sha256":"{}"}}]}}]}}"#,
                 sum(approved.get())
             )
             .into_bytes()),
-            _ => Ok(served.get().as_bytes().to_vec()),
+            _ if address == file => Ok(served.get().as_bytes().to_vec()),
+            _ => Err(format!("{address} isn't its home")),
         };
         let state = || read(&fetch(LIST).unwrap()).unwrap()[0].state(&folder);
         let first = || extensions::all_in(&folder).remove(0);
@@ -312,10 +368,22 @@ mod tests {
         }
     }
 
-    /// Everything in the catalog that answers while typing has to work.
+    #[test]
+    fn homes_are_a_repository_and_a_commit() {
+        assert!(is_repo("driftglass-tb/driftglass"));
+        for repo in ["", "a", "a/", "/a", "a/b/c", "../a", "a/..", "a/b?c", "a b/c"] {
+            assert!(!is_repo(repo), "{repo}");
+        }
+        assert!(is_commit(&"a1".repeat(20)));
+        for commit in ["", "main", "v1.0", "a1a1a1a", &"g".repeat(40), &"a".repeat(41)] {
+            assert!(!is_commit(commit), "{commit}");
+        }
+    }
+
+    /// Everything of our own that answers while typing has to work.
     #[test]
     fn approved_programs_answer() {
-        let commands: Vec<_> = extensions::all_in(&catalog()).into_iter().flat_map(|e| e.commands).collect();
+        let commands: Vec<_> = extensions::all_in(&own()).into_iter().flat_map(|e| e.commands).collect();
         for (typed, wanted) in [("kill driftglass", "Stop driftglass"), ("text aGk=", "hi"), ("new ", "-")] {
             let found = extensions::asked(&commands, typed).unwrap().launches[0].results(|| true);
             assert!(found[0].title.to_lowercase().contains(&wanted.to_lowercase()), "{typed}: {:?}", found[0]);

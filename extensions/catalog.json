@@ -1,7 +1,35 @@
 {
   "extensions": [
     {
+      "id": "claude-codex-usage",
+      "repo": "driftglass-tb/claude-codex-usage-widget",
+      "commit": "2555378d319e94e70c1382ad945e55e9666d84a3",
+      "folder": "",
+      "name": "Claude & Codex usage",
+      "description": "Show Claude Code and Codex usage limits in Widgets; requires Node.js 18 or newer",
+      "version": "1.2",
+      "author": "Driftglass",
+      "runsPrograms": true,
+      "commands": [
+        { "title": "Claude usage limits widget", "keyword": "" },
+        { "title": "Set up Claude Code status line", "keyword": "" },
+        { "title": "Remove Claude Code status line", "keyword": "" }
+      ],
+      "files": [
+        { "name": "claude-statusline.mjs", "sha256": "a53d4b0a3b2db0d735872e8818900a6d6e9d44f1af516be923f8bdbe0551b62d" },
+        { "name": "extension.json", "sha256": "2fae382c3c375ece1bfcdca237e2c812cb85c43b697a86d27d627221be3f0e9b" },
+        { "name": "install-claude-statusline.ps1", "sha256": "a1e5fd042bb6d5f75be098ded343af09d7a9124a3f60d9724e4ee9a3f7f073c1" },
+        { "name": "install.ps1", "sha256": "6cdb45abfc2225800c85f8dc45ea5c370ec93687ea4cc7ee6ae350a119a1eef3" },
+        { "name": "server.mjs", "sha256": "bae491b230b1678fb8eff8439e9ba608078be1314387920be3f4dea45f3e56e8" },
+        { "name": "uninstall-claude-statusline.ps1", "sha256": "6705a67d12b712d47a6c2f6f523a8a41de2f0fafed9826aab015e1b8b2e53c32" },
+        { "name": "widget.html", "sha256": "acc657b91d77b1810a32e71472b7f21548e4c5a5a0205fcb9a2092eac26af367" }
+      ]
+    },
+    {
       "id": "stop-process",
+      "repo": "driftglass-tb/driftglass",
+      "commit": "0aaafe3a2767966eb208740eb70dcb90e7dc9924",
+      "folder": "extensions/stop-process",
       "name": "Stop a process",
       "description": "Find a program that hangs, and end it",
       "version": "1.0",
@@ -18,6 +46,9 @@
     },
     {
       "id": "text-tools",
+      "repo": "driftglass-tb/driftglass",
+      "commit": "0aaafe3a2767966eb208740eb70dcb90e7dc9924",
+      "folder": "extensions/text-tools",
       "name": "Text tools",
       "description": "Convert text, and make ids and passwords. Enter copies the result",
       "version": "1.0",
@@ -35,6 +66,9 @@
     },
     {
       "id": "web-search",
+      "repo": "driftglass-tb/driftglass",
+      "commit": "0aaafe3a2767966eb208740eb70dcb90e7dc9924",
+      "folder": "extensions/web-search",
       "name": "Web searches",
       "description": "Search popular sites with a keyword",
       "version": "1.0",
@@ -52,6 +86,9 @@
     },
     {
       "id": "windows-tools",
+      "repo": "driftglass-tb/driftglass",
+      "commit": "0aaafe3a2767966eb208740eb70dcb90e7dc9924",
+      "folder": "extensions/windows-tools",
       "name": "Windows tools",
       "description": "The tools and folders that Windows hides away",
       "version": "1.0",
@@ -70,28 +107,6 @@
       ],
       "files": [
         { "name": "extension.json", "sha256": "93a3094a947de2c073fc3a26294461ed6cc5e187ed641878b582cf017b8c867b" }
-      ]
-    },
-    {
-      "id": "claude-codex-usage",
-      "name": "Claude & Codex usage",
-      "description": "Show Claude Code and Codex usage limits in Widgets; requires Node.js 18 or newer",
-      "version": "1.1",
-      "author": "Driftglass",
-      "runsPrograms": true,
-      "commands": [
-        { "title": "Claude usage limits widget" },
-        { "title": "Set up Claude Code status line" },
-        { "title": "Remove Claude Code status line" }
-      ],
-      "files": [
-        { "name": "claude-statusline.mjs", "sha256": "275875bcdd3bffca07a237a2d0bf6bbb036f07699d7511bc6735443f9462fabd" },
-        { "name": "extension.json", "sha256": "7a565bc657fc60c424d4c5570a3a43cdb390f20a848e7ac55926cae5396ca7ae" },
-        { "name": "install-claude-statusline.ps1", "sha256": "a1e5fd042bb6d5f75be098ded343af09d7a9124a3f60d9724e4ee9a3f7f073c1" },
-        { "name": "install.ps1", "sha256": "6cdb45abfc2225800c85f8dc45ea5c370ec93687ea4cc7ee6ae350a119a1eef3" },
-        { "name": "server.mjs", "sha256": "cbb8e9a2d8f18b1462fcda7288080ecd35658753a384c8039b50ff83a70a2e11" },
-        { "name": "uninstall-claude-statusline.ps1", "sha256": "6705a67d12b712d47a6c2f6f523a8a41de2f0fafed9826aab015e1b8b2e53c32" },
-        { "name": "widget.html", "sha256": "acc657b91d77b1810a32e71472b7f21548e4c5a5a0205fcb9a2092eac26af367" }
       ]
     }
   ]
