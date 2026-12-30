@@ -36,9 +36,9 @@ impl IconLoader {
     }
 
     /// Gets an app icon from its executable path, for a pinned app without a window.
-    /// Or from its id, for a Firefox web app.
+    /// Or from its id, for a web app.
     pub fn load_path(&self, path: &str) -> Option<IWICBitmapSource> {
-        let icon = if is_firefox_web_app(path) {
+        let icon = if is_web_app(path) {
             from_apps_folder(path)?
         } else {
             let path = HSTRING::from(path);
@@ -153,14 +153,23 @@ pub fn app_of(hwnd: HWND) -> String {
     id.map_or_else(|| format!("{hwnd:?}"), |id| id.to_lowercase())
 }
 
-/// These share their program with Firefox or each other, so only the id tells them apart.
+/// These share their program with the browser or each other, so only the id tells them apart.
 /// Firefox's own have a GUID, and the ones of PWAsForFirefox start with its name.
-pub fn is_firefox_web_app(id: &str) -> bool {
+/// Edge makes a package of each, named after the site and a hash. Chrome's have `_crx_`, but
+/// so do the popups of its extensions, which aren't in the Start menu.
+pub fn is_web_app(id: &str) -> bool {
     let is_guid = || {
         let parts = id.split('-').map(|part| part.len());
         parts.eq([8, 4, 4, 4, 12]) && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
     };
-    id.to_lowercase().starts_with("filips.firefoxpwa.") || is_guid()
+    let id_lower = id.to_lowercase();
+    let is_edge = || {
+        let package = id_lower.strip_suffix("!app").and_then(|name| name.split_once('_'));
+        let hash = package.and_then(|(name, _)| name.rsplit_once('-')).map(|(_, hash)| hash);
+        hash.is_some_and(|hash| hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    let is_chrome = || id_lower.contains("._crx_") && name_of_app(id).is_some();
+    id_lower.starts_with("filips.firefoxpwa.") || is_guid() || is_edge() || is_chrome()
 }
 
 /// The name of an app that's in the Start menu.
@@ -250,17 +259,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn knows_firefox_web_apps_by_their_id() {
-        assert!(is_firefox_web_app("1b4e28ba-2fa1-41d2-883f-0016d3cca427"));
-        assert!(is_firefox_web_app("filips.firefoxpwa.01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+    fn knows_web_apps_by_their_id() {
+        assert!(is_web_app("1b4e28ba-2fa1-41d2-883f-0016d3cca427"));
+        assert!(is_web_app("filips.firefoxpwa.01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        assert!(is_web_app("www.example.com-1A2B3C4D_abcdefghjkmnp!App"));
         let others = [
             "308046B0AF4A39CB", // Firefox itself
             "308046B0AF4A39CB;PrivateBrowsingAUMID",
             "c:\\program files\\mozilla firefox\\firefox.exe",
             "Chrome",
-            "Chrome._crx_abcdefghijklmnopabcdefghijklmnop",
+            "Chrome.UserData.Profile1",
+            "Chrome._crx_abcdefghijklmnop", // An extension's popup
+            "MSEdge",
+            "MSEdge.UserData.Profile1",
+            "MSEdge._crx__abcdefghijklmn.UserData.Profile1", // The same in Edge
             "MSEdge.example.com_/.edge.Default",
+            "Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!MSEDGE",
+            "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
         ];
-        assert!(!others.into_iter().any(is_firefox_web_app));
+        assert!(!others.into_iter().any(is_web_app));
     }
 }

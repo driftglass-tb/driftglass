@@ -835,7 +835,7 @@ impl Bar {
     fn task_clicked(&mut self, index: usize) {
         let task = &self.tasks[index];
         if task.windows.is_empty() {
-            let target = if task.app.contains('!') || icons::is_firefox_web_app(&task.app) { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
+            let target = if task.app.contains('!') || icons::is_web_app(&task.app) { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
             let target = windows::core::HSTRING::from(target);
             unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
             return;
@@ -1181,7 +1181,7 @@ impl Bar {
                     let app = icons::app_of(hwnd);
                     let (program, _) = icons::shell_names(hwnd);
                     let program = program.map(|path| path.to_lowercase())
-                        .filter(|_| !icons::is_firefox_web_app(&app));
+                        .filter(|_| !icons::is_web_app(&app));
                     let window = Window { hwnd, title };
                     match self.tasks.iter_mut().find(|task| task.app == app || program.as_ref().is_some_and(|path| task.app == *path || task.aliases.contains(path))) {
                         Some(task) => {
