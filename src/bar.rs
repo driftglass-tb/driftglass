@@ -1146,7 +1146,9 @@ impl Bar {
     }
 
     fn refresh_tasks(&mut self) {
-        let native_pins = start::native_taskbar_pins();
+        let excluded = settings::unpinned_native_apps();
+        let mut native_pins = start::native_taskbar_pins();
+        native_pins.retain(|(app, _)| !excluded.contains(app));
         let windows = app_windows::list();
         self.front_to_back = windows.iter().map(|(hwnd, _)| *hwnd).collect();
         let mut changed = false;
@@ -1206,8 +1208,7 @@ impl Bar {
                 changed = true;
             }
         }
-        let excluded = settings::unpinned_native_apps();
-        for (app, title) in native_pins.into_iter().filter(|(app, _)| !excluded.contains(app)) {
+        for (app, title) in native_pins {
             if let Some(task) = self.tasks.iter_mut().find(|task| task.app == app || task.aliases.contains(&app)) {
                 if !task.pinned { changed = true; }
                 task.pinned = true;
@@ -1290,13 +1291,20 @@ impl Bar {
         let Some(task) = self.tasks.iter_mut().find(|task| task.app == app) else { return };
         if task.pinned == pinned { return; }
         task.pinned = pinned;
+        // Windows may have it pinned under another of its ids.
+        let mut ids = task.aliases.clone();
+        if !ids.iter().any(|id| id == app) { ids.push(app.to_string()); }
         let mut pins = settings::pinned_apps();
-        pins.retain(|id| id != app);
-        if pinned { pins.push(app.to_string()); }
+        pins.retain(|id| !ids.contains(id));
+        if pinned {
+            // The same id as Windows' pin, or it would get a second button after a restart.
+            let native = start::native_taskbar_pins().into_iter().map(|(id, _)| id).find(|id| ids.contains(id));
+            pins.push(native.unwrap_or_else(|| app.to_string()));
+        }
         settings::save_pinned_apps(&pins);
         let mut excluded = settings::unpinned_native_apps();
-        excluded.retain(|id| id != app);
-        if !pinned { excluded.push(app.to_string()); }
+        excluded.retain(|id| !ids.contains(id));
+        if !pinned { excluded.extend(ids); }
         settings::save_unpinned_native_apps(&excluded);
         self.tasks.sort_by_key(|task| !task.pinned);
         self.docks[MAIN].needs_redraw = true;
