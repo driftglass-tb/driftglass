@@ -36,9 +36,14 @@ impl IconLoader {
     }
 
     /// Gets an app icon from its executable path, for a pinned app without a window.
+    /// Or from its id, for a Firefox web app.
     pub fn load_path(&self, path: &str) -> Option<IWICBitmapSource> {
-        let path = HSTRING::from(path);
-        let icon = shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))?;
+        let icon = if is_firefox_web_app(path) {
+            from_apps_folder(path)?
+        } else {
+            let path = HSTRING::from(path);
+            shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))?
+        };
         let image = self.convert(icon).ok();
         let _ = unsafe { DestroyIcon(icon) };
         image
@@ -148,6 +153,28 @@ pub fn app_of(hwnd: HWND) -> String {
     id.map_or_else(|| format!("{hwnd:?}"), |id| id.to_lowercase())
 }
 
+/// These share their program with Firefox or each other, so only the id tells them apart.
+/// Firefox's own have a GUID, and the ones of PWAsForFirefox start with its name.
+pub fn is_firefox_web_app(id: &str) -> bool {
+    let is_guid = || {
+        let parts = id.split('-').map(|part| part.len());
+        parts.eq([8, 4, 4, 4, 12]) && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+    };
+    id.to_lowercase().starts_with("filips.firefoxpwa.") || is_guid()
+}
+
+/// The name of an app that's in the Start menu.
+pub fn name_of_app(id: &str) -> Option<String> {
+    let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&path, None).ok()?;
+        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let text = name.to_string().ok();
+        CoTaskMemFree(Some(name.0.cast()));
+        text
+    }
+}
+
 /// What the shell calls the app of a window, and the app's id if it has one.
 pub fn shell_names(hwnd: HWND) -> (Option<String>, Option<String>) {
     (program(hwnd), app_id(hwnd))
@@ -185,7 +212,11 @@ fn program(hwnd: HWND) -> Option<String> {
 }
 
 fn from_store_app(hwnd: HWND) -> Option<HICON> {
-    let path = HSTRING::from(format!("shell:AppsFolder\\{}", app_id(hwnd)?));
+    from_apps_folder(&app_id(hwnd)?)
+}
+
+fn from_apps_folder(id: &str) -> Option<HICON> {
+    let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
     unsafe {
         let mut pidl = std::ptr::null_mut();
         SHParseDisplayName(&path, None, &mut pidl, 0, None).ok()?;
@@ -212,4 +243,24 @@ fn shell_icon(item: PCWSTR, flags: SHGFI_FLAGS) -> Option<HICON> {
         )
     };
     (!info.hIcon.is_invalid()).then_some(info.hIcon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_firefox_web_apps_by_their_id() {
+        assert!(is_firefox_web_app("1b4e28ba-2fa1-41d2-883f-0016d3cca427"));
+        assert!(is_firefox_web_app("filips.firefoxpwa.01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        let others = [
+            "308046B0AF4A39CB", // Firefox itself
+            "308046B0AF4A39CB;PrivateBrowsingAUMID",
+            "c:\\program files\\mozilla firefox\\firefox.exe",
+            "Chrome",
+            "Chrome._crx_abcdefghijklmnopabcdefghijklmnop",
+            "MSEdge.example.com_/.edge.Default",
+        ];
+        assert!(!others.into_iter().any(is_firefox_web_app));
+    }
 }
