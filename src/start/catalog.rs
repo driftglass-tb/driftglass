@@ -380,13 +380,15 @@ mod tests {
         }
     }
 
-    /// Everything of our own that answers while typing has to work.
+    /// Everything of our own that answers while typing has to work. A window with driftglass in its
+    /// title can come before the programs with that name, of which this test is always one.
     #[test]
     fn approved_programs_answer() {
         let commands: Vec<_> = extensions::all_in(&own()).into_iter().flat_map(|e| e.commands).collect();
         for (typed, wanted) in [("kill driftglass", "Stop driftglass"), ("text aGk=", "hi"), ("new ", "-")] {
             let found = extensions::asked(&commands, typed).unwrap().launches[0].results(|| true);
-            assert!(found[0].title.to_lowercase().contains(&wanted.to_lowercase()), "{typed}: {:?}", found[0]);
+            let wanted = wanted.to_lowercase();
+            assert!(found.iter().any(|entry| entry.title.to_lowercase().contains(&wanted)), "{typed}: {found:?}");
         }
     }
 }
