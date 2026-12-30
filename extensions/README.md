@@ -1,6 +1,6 @@
 # Extensions catalog
 
-These are the approved extensions for the Start menu. To install one, open **Dock settings**,
+These are the approved extensions for the Start menu. To install one, open **Driftglass settings**,
 choose **Extensions**, then **Browse catalog**. What's on the `main` branch here is what
 everyone sees, so merging something is approving it.
 

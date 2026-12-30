@@ -71,6 +71,8 @@ const MENU_CLOSE_WINDOW: i32 = 1;
 const MENU_SWITCH: i32 = 2;
 const MENU_SETTINGS: i32 = 3;
 const MENU_EXIT: i32 = 4;
+const MENU_PIN: i32 = 5;
+const MENU_UNPIN: i32 = 6;
 
 /// From the settings window: something in the registry has changed.
 const WM_RELOAD: u32 = WM_APP + 1;
@@ -111,6 +113,10 @@ pub struct Task {
     front: HWND,
     pub icon: Option<IWICBitmapSource>,
     pub bitmap: Option<ID2D1Bitmap>,
+    pub pinned: bool,
+    pub pinned_title: Option<String>,
+    /// Other identifiers for this app, such as its executable path and app ID.
+    aliases: Vec<String>,
 }
 
 pub struct Window {
@@ -124,7 +130,10 @@ impl Task {
     }
     pub fn title(&self) -> &str {
         let front = self.windows.iter().find(|window| window.hwnd == self.front);
-        front.or(self.windows.first()).map_or("", |window| &window.title)
+        front.or(self.windows.first()).map_or_else(
+            || self.pinned_title.as_deref().unwrap_or(""),
+            |window| &window.title,
+        )
     }
 }
 
@@ -398,6 +407,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_RBUTTONUP => show_menu(hwnd, at),
         WM_DESTROY => {
             with_bar(|bar| bar.reservation.set(None));
+            panel::close_settings();
             unsafe { PostQuitMessage(0) }
         }
         _ if msg == EXPLORER_STARTED.get() => {
@@ -496,9 +506,14 @@ fn show_menu(hwnd: HWND, at: (i32, i32)) {
     let opened = with_bar(|bar| {
         bar.menu_open = true;
         bar.mute_preview();
-        (bar.windows_at(hwnd, at), bar.hotkey)
+        let windows = bar.windows_at(hwnd, at);
+        let task = match bar.item_at(hwnd, at) {
+            Some(Item::Task(index)) => bar.tasks.get(index).map(|task| (task.app.clone(), task.pinned)),
+            _ => None,
+        };
+        (windows, bar.hotkey, task)
     });
-    let Some((windows, hotkey)) = opened else { return };
+    let Some((windows, hotkey, task)) = opened else { return };
 
     let choice = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -514,8 +529,13 @@ fn show_menu(hwnd: HWND, at: (i32, i32)) {
             add(MF_STRING, MENU_CLOSE_WINDOW, &text);
             add(MF_SEPARATOR, 0, "");
         }
+        if let Some((_, pinned)) = &task {
+            add(MF_STRING, if *pinned { MENU_UNPIN } else { MENU_PIN },
+                if *pinned { "Unpin from taskbar" } else { "Pin to taskbar" });
+            add(MF_SEPARATOR, 0, "");
+        }
         add(MF_STRING, MENU_SWITCH, &format!("Switch to Windows taskbar\t{hotkey}"));
-        add(MF_STRING, MENU_SETTINGS, "Dock settings");
+        add(MF_STRING, MENU_SETTINGS, "Driftglass settings");
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, MENU_EXIT, "Exit");
 
@@ -536,8 +556,11 @@ fn show_menu(hwnd: HWND, at: (i32, i32)) {
 
     match choice {
         MENU_CLOSE_WINDOW => windows.into_iter().for_each(app_windows::close),
+        MENU_PIN | MENU_UNPIN => if let Some((app, _)) = task {
+            with_bar(|bar| bar.set_pinned(&app, choice == MENU_PIN));
+        },
         MENU_SWITCH => switch_taskbar(),
-        MENU_SETTINGS => panel::toggle("dock-settings"),
+        MENU_SETTINGS => panel::open_settings(),
         MENU_EXIT => {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -773,6 +796,12 @@ impl Bar {
     /// next one if the app is already in front.
     fn task_clicked(&mut self, index: usize) {
         let task = &self.tasks[index];
+        if task.windows.is_empty() {
+            let target = if task.app.contains('!') { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
+            let target = windows::core::HSTRING::from(target);
+            unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+            return;
+        }
         if let [window] = &task.windows[..] {
             let hwnd = window.hwnd;
             self.mute_preview();
@@ -1007,14 +1036,14 @@ impl Bar {
             self.win_shortcut = true;
             return;
         }
-        let can_open = self.style == Style::Dock
-            && !self.pinned
-            && !self.menu_open
-            && !USING_WINDOWS_TASKBAR.get();
+        let can_open =
+            self.style == Style::Dock && !self.menu_open && !USING_WINDOWS_TASKBAR.get();
         if can_open && since.elapsed() >= HOLD_TIME {
             self.win_held = true;
-            press_keys(&[NO_KEY]);
-            self.open_all(Duration::ZERO);
+            press_keys(&[NO_KEY]); // no start menu when it's let go, even if the docks were out
+            if !self.pinned {
+                self.open_all(Duration::ZERO);
+            }
         }
     }
 
@@ -1083,6 +1112,7 @@ impl Bar {
     }
 
     fn refresh_tasks(&mut self) {
+        let native_pins = start::native_taskbar_pins();
         let windows = app_windows::list();
         self.front_to_back = windows.iter().map(|(hwnd, _)| *hwnd).collect();
         let mut changed = false;
@@ -1092,7 +1122,7 @@ impl Bar {
             task.windows.retain(|window| self.front_to_back.contains(&window.hwnd));
             changed |= task.windows.len() != before;
         }
-        self.tasks.retain(|task| !task.windows.is_empty());
+        self.tasks.retain(|task| task.pinned || !task.windows.is_empty());
 
         // Existing buttons keep their place; new apps go on the end.
         for (hwnd, title) in windows {
@@ -1105,18 +1135,51 @@ impl Bar {
                 }
                 None => {
                     let app = icons::app_of(hwnd);
+                    let (program, _) = icons::shell_names(hwnd);
+                    let program = program.map(|path| path.to_lowercase());
                     let window = Window { hwnd, title };
-                    match self.tasks.iter_mut().find(|task| task.app == app) {
-                        Some(task) => task.windows.push(window),
+                    match self.tasks.iter_mut().find(|task| task.app == app || program.as_ref().is_some_and(|path| task.app == *path || task.aliases.contains(path))) {
+                        Some(task) => {
+                            if let Some(path) = program { if !task.aliases.contains(&path) { task.aliases.push(path); } }
+                            if let Some((_, title)) = native_pins.iter().find(|(id, _)| task.app == *id || task.aliases.contains(id)) {
+                                task.pinned = true;
+                                task.pinned_title = Some(title.clone());
+                            }
+                            task.windows.push(window);
+                        }
                         None => {
                             let (icon, windows) = (self.icons.load(hwnd), vec![window]);
-                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None });
+                            let native_title = native_pins.iter().find(|(id, _)| id == &app || program.as_ref() == Some(id)).map(|(_, title)| title.clone());
+                            let pinned = settings::pinned_apps().iter().any(|id| id == &app)
+                                || native_title.is_some();
+                            self.tasks.push(Task { app, windows, front: hwnd, icon, bitmap: None, pinned, pinned_title: native_title, aliases: program.into_iter().collect() });
                         }
                     }
                     changed = true;
                 }
             }
         }
+        for app in settings::pinned_apps() {
+            if !self.tasks.iter().any(|task| task.app == app || task.aliases.contains(&app)) {
+                let title = std::path::Path::new(&app).file_stem().map(|name| name.to_string_lossy().into_owned());
+                let icon = self.icons.load_path(&app);
+                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: title });
+                changed = true;
+            }
+        }
+        let excluded = settings::unpinned_native_apps();
+        for (app, title) in native_pins.into_iter().filter(|(app, _)| !excluded.contains(app)) {
+            if let Some(task) = self.tasks.iter_mut().find(|task| task.app == app || task.aliases.contains(&app)) {
+                if !task.pinned { changed = true; }
+                task.pinned = true;
+                if task.pinned_title.is_none() { task.pinned_title = Some(title); }
+            } else {
+                let icon = self.icons.load_path(&app);
+                self.tasks.push(Task { aliases: vec![app.clone()], app, windows: Vec::new(), front: HWND::default(), icon, bitmap: None, pinned: true, pinned_title: Some(title) });
+                changed = true;
+            }
+        }
+        self.tasks.sort_by_key(|task| !task.pinned);
         for task in &mut self.tasks {
             let front = self.front_to_back.iter().find(|hwnd| task.has(**hwnd));
             if let Some(&front) = front.filter(|front| **front != task.front) {
@@ -1141,6 +1204,22 @@ impl Bar {
                 }
             }
         }
+    }
+
+    fn set_pinned(&mut self, app: &str, pinned: bool) {
+        let Some(task) = self.tasks.iter_mut().find(|task| task.app == app) else { return };
+        if task.pinned == pinned { return; }
+        task.pinned = pinned;
+        let mut pins = settings::pinned_apps();
+        pins.retain(|id| id != app);
+        if pinned { pins.push(app.to_string()); }
+        settings::save_pinned_apps(&pins);
+        let mut excluded = settings::unpinned_native_apps();
+        excluded.retain(|id| id != app);
+        if !pinned { excluded.push(app.to_string()); }
+        settings::save_unpinned_native_apps(&excluded);
+        self.tasks.sort_by_key(|task| !task.pinned);
+        self.docks[MAIN].needs_redraw = true;
     }
 
     /// Windows doesn't reliably say when the new colour is ready, so this just looks.

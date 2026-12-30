@@ -35,6 +35,15 @@ impl IconLoader {
         image
     }
 
+    /// Gets an app icon from its executable path, for a pinned app without a window.
+    pub fn load_path(&self, path: &str) -> Option<IWICBitmapSource> {
+        let path = HSTRING::from(path);
+        let icon = shell_icon(PCWSTR(path.as_ptr()), SHGFI_FLAGS(0))?;
+        let image = self.convert(icon).ok();
+        let _ = unsafe { DestroyIcon(icon) };
+        image
+    }
+
     fn encode(&self, bitmap: HBITMAP) -> Result<Vec<u8>> {
         unsafe {
             let (no_palette, alpha) = (HPALETTE::default(), WICBitmapUsePremultipliedAlpha);

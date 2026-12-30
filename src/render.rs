@@ -309,24 +309,23 @@ impl Renderer {
                     let area = rect(icon.right + 8.0, button.top, cell.right - 10.0, button.bottom);
                     target.text(task.title(), &self.title, area);
                 }
-                if is_active {
-                    let half = 8f32.min(cell.width() / 4.0);
-                    let bottom = button.bottom;
-                    let line = rect(center - half, bottom - 3.0, center + half, bottom);
-                    target.fill(line, 1.5, &view.accent);
-                }
-                // More than one window: a dot next to the line, or two without one.
-                if task.windows.len() > 1 {
-                    let bottom = button.bottom;
-                    let dot = |x: f32, color| {
-                        target.fill(rect(x - 1.5, bottom - 3.0, x + 1.5, bottom), 1.5, color);
-                    };
-                    if is_active {
-                        dot(center + 8f32.min(cell.width() / 4.0) + 4.0, &view.accent);
-                    } else {
-                        dot(center - 3.0, &DIM);
-                        dot(center + 3.0, &DIM);
+                let status = if is_active { &view.accent } else { &DIM };
+                match task.windows.len() {
+                    1 => {
+                        let dot = rect(center - 1.5, button.bottom - 3.0, center + 1.5, button.bottom);
+                        target.fill(dot, 1.5, status);
                     }
+                    2 => {
+                        let line = rect(center - 5.0, button.bottom - 3.0, center + 5.0, button.bottom);
+                        target.fill(line, 1.5, status);
+                    }
+                    3.. => {
+                        let dot = rect(center - 7.0, button.bottom - 3.0, center - 4.0, button.bottom);
+                        let line = rect(center - 1.0, button.bottom - 3.0, center + 7.0, button.bottom);
+                        target.fill(dot, 1.5, status);
+                        target.fill(line, 1.5, status);
+                    }
+                    _ => {}
                 }
             }
         }

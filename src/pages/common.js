@@ -1,4 +1,4 @@
-// Shared by the widgets panel and the settings window.
+// Shared by all the pages.
 
 // ---------------------------------------------------------------- helpers
 
