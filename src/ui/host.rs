@@ -346,6 +346,8 @@ pub struct Host<A: App> {
     keyboard: Option<Keyboard>,
     /// How far the window is moved up for the on-screen keyboard, in pixels.
     raised: i32,
+    /// To look at that again after everything has its place.
+    wants_rise: bool,
     glass: Option<(GlassMaker, Glass)>,
     surface: Option<Surface>,
     reader: Option<Reader>,
@@ -393,6 +395,7 @@ impl<A: App> Host<A> {
             is_closing: false,
             keyboard: None,
             raised: 0,
+            wants_rise: false,
             glass: None,
             surface: None,
             reader: None,
@@ -591,6 +594,9 @@ impl<A: App> Host<A> {
             if self.grant() {
                 self.make();
             }
+            if std::mem::take(&mut self.wants_rise) {
+                self.rise();
+            }
             let (nodes, from, focus, scale) = (&self.nodes, self.from, self.focus, self.scale);
             let (usage, title) = (&self.editors, &self.title());
             events = self.reader.as_mut().and_then(|reader| {
@@ -740,7 +746,9 @@ impl<A: App> Host<A> {
         };
         self.set_focus(Some(all[next]), true);
         self.reveal(all[next]);
-        self.rise(); // the on-screen keyboard may be over this one too
+        // The on-screen keyboard may be over this one too, once it's in its new place.
+        self.wants_rise = true;
+        self.need = Need::View;
     }
 
     /// Scrolls everything that it's in, so that it can be seen.

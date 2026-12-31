@@ -248,6 +248,7 @@ impl Panel {
     }
 
     fn add(&mut self, kind: &str, size: Size, ui: &mut Ui<Message>) {
+        self.put_back();
         self.state.widgets.push(Widget::new(kind, size));
         self.close_dialog(ui);
         self.changed(ui);
@@ -498,7 +499,10 @@ impl App for Panel {
                 }
             }
             Message::Timer(id, message) => self.update_timer(id, message, ui),
-            Message::Arrange(is_on) => self.is_arranging = is_on,
+            Message::Arrange(is_on) => {
+                self.put_back();
+                self.is_arranging = is_on;
+            }
             Message::Move(id, drag) => self.dragged(id, drag, false, ui),
             Message::Resize(id, drag) => self.dragged(id, drag, true, ui),
             Message::NextSize(id) => {
@@ -1035,6 +1039,15 @@ mod tests {
         host.drag_and_cancel(cover(&host, "To-do"), cover(&host, "System"));
         assert_eq!(order(&host), now);
         assert!(host.app.is_arranging);
+        // And so does ending it with the keyboard.
+        host.hold(cover(&host, "To-do"));
+        host.move_to(far);
+        host.move_to(far);
+        host.tell(Message::Arrange(false));
+        host.release(far);
+        assert_eq!(order(&host), now);
+        host.tell(Message::Add("notes".into(), Size::Small));
+        assert_eq!(host.app.state.widgets.len(), now.len() + 1);
     }
 
     #[test]
