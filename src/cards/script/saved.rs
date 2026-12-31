@@ -44,7 +44,8 @@ impl Saved {
         Ok(saved)
     }
 
-    fn new(needs: &Value) -> Result<Self, String> {
+    /// Without what was saved, which also finds what's wrong in the needs.
+    pub fn new(needs: &Value) -> Result<Self, String> {
         let Value::Object(needs) = needs else { return Err("The widget doesn’t say what it needs.".into()) };
         let is_ours = |need: &Value| is_setting(need) || need.get("type").text() == "storage";
         let needs: Vec<_> = needs.iter().filter(|(_, need)| is_ours(need)).cloned().collect();

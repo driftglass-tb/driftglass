@@ -2,3 +2,5 @@
 /extensions/** text eol=lf
 /extensions/**/*.ico binary
 /extensions/**/*.exe binary
+# The signature is for exact bytes.
+/widgets/*/build/** text eol=lf

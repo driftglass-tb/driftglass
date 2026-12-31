@@ -21,6 +21,7 @@ use crate::start::extensions;
 use crate::surface::Surface;
 use crate::{AnyResult, peek, settings};
 use script::saved::Saved;
+use script::trust::{self, Blocked, Origin, Remembered};
 use script::worker::{Answer, Worker};
 use script::{Need, Package};
 use card::{Align, Color, Element, Kind, Text};
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use value::Value;
 use view::{Painter, Placed, Use};
 use windows::Win32::Foundation::*;
@@ -59,6 +60,10 @@ const PADDING: f32 = 14.0;
 /// Above the docks.
 const FIRST_GAP: (f32, f32) = (10.0, 80.0);
 const TICK_MS: u32 = 1000;
+
+/// Of what a widget can do, at most on one page.
+const LINES: usize = 6;
+const BLOCKED: &str = "Driftglass has blocked this widget, because something is wrong with it.";
 /// The screen is about to show something new, for what moves.
 const WM_FRAME: u32 = WM_APP + 2;
 
@@ -80,6 +85,8 @@ enum What {
     Data(String, Value),
     /// From the script.
     View(Answer),
+    /// Whether the list of what's blocked arrived.
+    Blocked(Result<(), String>),
 }
 
 struct Card {
@@ -91,7 +98,7 @@ struct Card {
     /// Whether the file says what a script needs, and isn't a card itself.
     is_script: bool,
     /// When the file and its script were changed, if they're there. Nothing before the first look.
-    changed: Option<[Option<SystemTime>; 2]>,
+    changed: Option<[Option<SystemTime>; 3]>,
     /// Goes up when the card is replaced, so that data for the old one is ignored.
     version: usize,
     card: Value,
@@ -110,6 +117,17 @@ struct Card {
     /// What the script hasn't had yet: names of data that changed, and what was clicked.
     changes: Vec<String>,
     events: Vec<Value>,
+    /// Where the script is from, and whether we're still asking if it may run.
+    origin: Option<Origin>,
+    is_asking: bool,
+    /// The first line of what it can do that's shown, and how many fit.
+    ask_from: usize,
+    ask_count: usize,
+    /// When to look at the list of what's blocked, and whether a new one is on its way.
+    check_blocked: Instant,
+    is_fetching: bool,
+    /// It can't start without one.
+    needs_list: bool,
     /// Our own settings of the widget are shown, instead of what's in it.
     in_settings: bool,
     settings_error: Option<String>,
@@ -222,6 +240,13 @@ pub fn run(which: &str) -> AnyResult<()> {
             is_unsaved: false,
             changes: Vec::new(),
             events: Vec::new(),
+            origin: None,
+            is_asking: false,
+            ask_from: 0,
+            ask_count: 1,
+            check_blocked: Instant::now(),
+            is_fetching: false,
+            needs_list: false,
             in_settings: false,
             settings_error: None,
             placed: Vec::new(),
@@ -356,10 +381,17 @@ fn point(lp: LPARAM) -> (i32, i32) {
 
 fn show_menu(hwnd: HWND) {
     let mut has_settings = false;
-    with_card(|card| has_settings = card.has_settings());
+    let mut is_own = false;
+    with_card(|card| {
+        has_settings = card.has_settings();
+        is_own = card.origin.as_ref().is_some_and(|origin| origin.level == trust::Level::Own);
+    });
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let mut at = POINT::default();
+        if is_own {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 3, w!("Development"));
+        }
         if has_settings {
             let _ = AppendMenuW(menu, MF_STRING, 2, w!("Settings"));
         }
@@ -384,14 +416,16 @@ impl Card {
         let mut is_changed = self.items.is_empty();
         if let Some(file) = &self.file {
             let when = |file: &Path| file.metadata().and_then(|file| file.modified()).ok();
-            let script = self.is_script.then(|| when(&file.with_file_name(script::SCRIPT))).flatten();
-            let changed = [when(file), script];
+            let other = |name: &str| self.is_script.then(|| when(&file.with_file_name(name))).flatten();
+            let changed = [when(file), other(script::SCRIPT), other(script::SIGNATURE)];
             if self.changed != Some(changed) {
                 self.changed = Some(changed);
                 is_changed = true;
                 let file = file.clone();
                 if self.is_script {
                     if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
+                        // Nothing of a package that isn't right keeps running.
+                        self.stop_script();
                         self.file_error = Some(error);
                     }
                 } else {
@@ -405,6 +439,15 @@ impl Card {
         is_changed |= self.refresh_sources();
         if let Some(worker) = &self.worker {
             worker.check();
+        }
+        if self.is_script && Instant::now() > self.check_blocked {
+            self.check_blocked = Instant::now() + Duration::from_secs(60);
+            let is_ours = self.origin.as_ref().is_some_and(|origin| origin.level != trust::Level::Own);
+            if (is_ours || self.needs_list) && !self.is_fetching && Blocked::saved().is_none_or(|(_, is_old)| is_old) {
+                self.get_blocked();
+            }
+            // Maybe another widget got a new one.
+            self.stop_if_blocked();
         }
         if std::mem::take(&mut self.is_unsaved) {
             self.save();
@@ -433,13 +476,79 @@ impl Card {
         is_changed
     }
 
+    fn get_blocked(&mut self) {
+        self.is_fetching = true;
+        let (hwnd, arrivals) = (self.hwnd.0 as isize, self.arrivals.0.clone());
+        std::thread::spawn(move || {
+            let _ = arrivals.send(Arrived { version: 0, what: What::Blocked(Blocked::fetch()) });
+            let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn blocked_arrived(&mut self, result: Result<(), String>) {
+        self.is_fetching = false;
+        match result {
+            Ok(()) if self.needs_list => self.changed = None, // it was waiting for this
+            Ok(()) => self.stop_if_blocked(),
+            Err(error) if self.needs_list => {
+                self.file_error = Some(error);
+                self.draw();
+            }
+            _ => {}
+        }
+    }
+
+    /// Without reading the package again, because that could have been changed.
+    fn stop_if_blocked(&mut self) {
+        let is_blocked = |origin: &Origin| Blocked::saved().is_some_and(|(list, _)| list.has(origin));
+        if self.origin.as_ref().is_some_and(is_blocked) {
+            self.stop_script();
+            self.file_error = Some(BLOCKED.into());
+            self.draw();
+        }
+    }
+
+    /// Stops the last one, if there is one, and shows nothing of it.
+    fn stop_script(&mut self) {
+        self.save();
+        (self.worker, self.saved, self.origin) = (None, None, None);
+        (self.is_asking, self.ask_from, self.needs_list) = (false, 0, false);
+        self.items.clear();
+        self.sources.clear();
+        self.data_error = None;
+        self.version += 1;
+        IS_MOVING.store(false, Ordering::Relaxed);
+        self.show_settings(false);
+    }
+
     /// The card is then only for its size and what it needs.
     fn load_script(&mut self, folder: &Path) -> Result<(), String> {
-        let Package { manifest, script } = Package::read(folder)?;
+        let package = Package::read(folder)?;
+        let remembered = Remembered::load()?;
+        let origin = trust::origin(&package, &script::signature(folder)?, &remembered)?;
+        sources::read_needs(package.manifest.get("needs"))?;
+        Saved::new(package.manifest.get("needs"))?;
+        if origin.level != trust::Level::Own {
+            let Some((blocked, _)) = Blocked::saved() else {
+                self.stop_script();
+                self.file_error = Some("Checking if this widget is blocked…".into());
+                (self.needs_list, self.check_blocked) = (true, Instant::now());
+                return Ok(());
+            };
+            if blocked.has(&origin) {
+                return Err(BLOCKED.into());
+            }
+        }
+        let Package { manifest, script, .. } = package;
+        if !remembered.allows(&origin, manifest.get("needs")) {
+            self.stop_script();
+            (self.card, self.origin, self.is_asking, self.file_error) = (manifest, Some(origin), true, None);
+            return Ok(());
+        }
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
         // Every widget its own, so that they can't reach each other.
-        let name = sha256(folder.to_string_lossy().as_bytes()).map_err(|error| error.message())?;
+        let name = sha256(origin.identity.as_bytes()).map_err(|error| error.message())?;
         let name = &name[..32];
         self.save();
         let saved = Saved::load(name, needs)?;
@@ -451,7 +560,7 @@ impl Card {
         };
         let worker = Worker::start(&format!("Driftglass.{name}"), script, send);
         self.worker = Some(worker.map_err(|error| format!("The widget can’t be started: {error}"))?);
-        self.needs = needs.clone();
+        (self.needs, self.origin, self.is_asking) = (needs.clone(), Some(origin), false);
         let Value::Object(needs) = needs else { return Ok(()) };
         let loading = needs.iter().filter(|(_, need)| Need::can_fail(need));
         self.data = loading.map(|(name, _)| (name.clone(), script::loading())).collect();
@@ -498,10 +607,15 @@ impl Card {
 
     fn arrived(&mut self) {
         while let Ok(Arrived { version, what }) = self.arrivals.1.try_recv() {
+            if let What::Blocked(result) = what {
+                self.blocked_arrived(result);
+                continue;
+            }
             if version != self.version {
                 continue;
             }
             match what {
+                What::Blocked(_) => {}
                 What::Data(name, data) => {
                     let source = self.sources.iter_mut().find(|source| source.name == name);
                     if source.is_some_and(Source::arrived) {
@@ -544,7 +658,7 @@ impl Card {
             if !self.items.is_empty() && !self.in_settings {
                 return; // there's nothing new to draw until it answers
             }
-        } else if self.card != Value::Null {
+        } else if self.card != Value::Null && !self.is_script {
             match card::build(&self.card, &Value::Object(self.data.clone())) {
                 Ok(items) => (self.items, self.data_error) = (items, None),
                 Err(error) => self.data_error = Some(error),
@@ -561,14 +675,29 @@ impl Card {
         let monitor = Monitor::get(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) })
             .ok_or("Could not find the monitor.")?;
         let (width, least) = match self.card.get("driftglass").get("size").text() {
+            _ if self.is_asking => (352.0, 168.0),
             "small" => (168.0, 168.0),
             "large" => (352.0, 348.0),
             _ => (352.0, 168.0),
         };
         let mut placed = Vec::new();
         let inside = width - 2.0 * PADDING;
-        let settings = self.in_settings.then(|| self.settings_view());
-        let items = settings.as_ref().unwrap_or(&self.items);
+        let ours = if self.is_asking {
+            // As many as fit, so that the buttons are always there.
+            let most = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - 2.0 * PADDING;
+            self.ask_count = LINES;
+            loop {
+                let view = self.ask_view();
+                let bottom = self.painter.place(&view, (PADDING, PADDING), inside, &mut Vec::new())?;
+                if bottom <= most || self.ask_count == 1 {
+                    break Some(view);
+                }
+                self.ask_count -= 1;
+            }
+        } else {
+            self.in_settings.then(|| self.settings_view())
+        };
+        let items = ours.as_ref().unwrap_or(&self.items);
         let mut bottom = self.painter.place(items, (PADDING, PADDING), inside, &mut placed)?;
         let error = if self.in_settings { None } else { self.data_error.as_ref() };
         if let Some(error) = self.file_error.as_ref().or(error).or(self.settings_error.as_ref()) {

@@ -21,9 +21,25 @@ It works in a terminal too:
 node toolkit.mjs new "My widget"
 node toolkit.mjs try "C:\path\to\my-widget"
 node toolkit.mjs build "C:\path\to\my-widget"
+node toolkit.mjs publish "C:\path\to\my-widget"
 ```
 
 `build` makes the package, in a folder called `build`. Without a released version that can run it, set `DRIFTGLASS_EXE` to your own debug build.
+
+## Sharing it
+
+What you build is signed for your own PC, and doesn't run anywhere else. For others:
+
+1. Put it in a public repository of yours on GitHub, and push it.
+2. Type `widget` and its name in the Start menu, and choose **Publish**. That opens a form that's already filled in.
+3. Press **Create**. [Our workflow](https://github.com/driftglass-tb/widget-builds) builds and signs it, and answers with a
+   link. That takes a few minutes, and nobody has to approve it.
+
+Everyone who gets it sees what it needs before it runs, and that nobody reviewed it. For a new version, raise the
+`version`. People are only asked again if it needs more than before.
+
+For a repository of a team, it has to have a `driftglass.json` that says who can publish. The answer to your first try
+says exactly what to put in it.
 
 ## An example
 

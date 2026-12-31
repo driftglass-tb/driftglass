@@ -103,7 +103,7 @@ Details that matter:
   those. The site can't have holes. The script never makes a request itself, so **it can't put what it read
   from a file into one**.
 - **Only the fields in the shape arrive.** Codex sessions have whole conversations in them. This widget
-  gets percentages and times. A shape can't say "anything", and the fields are listed under **Details**.
+  gets percentages and times. A shape can't say "anything", and people see the fields too.
 - **Secrets** are only sent to the address that was approved for them, and are left out of errors and logs.
   That site decides what it answers, so it could still give the key back.
 - **Actions belong to a button.** The script says what a button does, and Driftglass does it after a real
@@ -170,7 +170,7 @@ it's never read as an extension, which could run programs. In the settings they'
 
 | File | |
 |---|---|
-| `widget.json` | Made by the compiler: `id`, name, description, version, publisher, repository and commit, compiler version, `needs`, and the SHA-256 of the code and images |
+| `widget.json` | Made by the compiler: `id`, name, description, version, compiler version, `needs`, and the SHA-256 of the code. The workflow adds the publisher, repository and commit |
 | `widget.js` | The code, as text. Not bytecode, which QuickJS doesn't check |
 | `widget.sig` | Which key, and the signature of the exact bytes of `widget.json` |
 
@@ -235,7 +235,7 @@ that others can run are made in public, by a workflow on GitHub in a repository 
 1. A developer opens an issue there, with their public repository and a commit. **Publish** in the toolkit
    fills it in. That starts the workflow, without anyone having to approve it.
 2. The workflow checks that it's theirs: whoever opened the issue owns the repository, or is in the list
-   of publishers in a file in it. The publisher is the owner of the repository. An `id` belongs to the
+   of publishers in a file in it, by the number of their account. The publisher is the owner of the repository. An `id` belongs to the
    first repository of that owner that used it.
 3. One job compiles exactly that commit, with a fixed version of the compiler. It never runs the widget's
    code, and it can't reach the key.
@@ -247,7 +247,7 @@ that others can run are made in public, by a workflow on GitHub in a repository 
 The key is a secret of that repository, only for that job. A fork doesn't get it. The signature says that
 the compiler is happy: the widget keeps to the standard, and says everything that it needs.
 
-Driftglass has the public keys, more than one, so that a key can be replaced. These signatures are only for
+Driftglass has the public key, and can have more than one, so that it can be replaced. These signatures are only for
 Driftglass. They aren't the certificates that Windows checks for programs.
 
 ## The toolkit
@@ -295,7 +295,7 @@ Each step works by itself, and ends with something to try.
    a small game work, and the canvas has been measured.
 3. ✅ **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
    a widget with only the documentation.
-4. **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
+4. ✅ **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
    catalog receipt and a wrong key.
 5. **The catalog,** blocking and the label for full access. Only then is it for everyone.
 

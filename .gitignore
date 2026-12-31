@@ -1,2 +1,4 @@
 /target
 /dist
+# Only for the PC that made it.
+/widgets/*/build/widget.sig

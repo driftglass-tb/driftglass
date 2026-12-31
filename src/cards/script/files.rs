@@ -28,6 +28,8 @@ const MOST_BYTES: u64 = 2 << 30;
 const MOST_FILES: usize = 5000;
 const LONGEST: Duration = Duration::from_secs(10);
 const MOST_DAYS: f64 = 31.0;
+/// So that people can see all of it.
+const LONGEST_PATH: usize = 250;
 /// Clocks of programs can differ a little from ours.
 const FUTURE_MS: f64 = 60_000.0;
 
@@ -57,6 +59,9 @@ pub struct Pattern {
 impl Pattern {
     /// `one_file` is for a path without anything to fill in.
     pub fn read(text: &str, one_file: bool) -> Result<Self, String> {
+        if text.len() > LONGEST_PATH {
+            return Err("A path is too long.".into());
+        }
         let wrong = |why: &str| Err(format!("The path “{text}” {why}."));
         let mut parts = text.split('/').map(str::to_string);
         let base = parts.next().unwrap_or_default();

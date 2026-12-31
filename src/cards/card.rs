@@ -78,6 +78,10 @@ pub enum Action {
     /// In our own settings of the widget.
     Set(String, Value),
     Done,
+    /// The answers when we ask whether a widget may run, and the rest of the question.
+    More,
+    Allow,
+    Refuse,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
