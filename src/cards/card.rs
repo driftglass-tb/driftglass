@@ -74,8 +74,8 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
         return Err("This isn’t an Adaptive Card.".into());
     }
     let scope = Scope { root, data: root, index: 0 };
-    let body = expand(card.get("body"), scope, &mut 0)?;
-    elements(&body)
+    let body = Value::object([("body", expand(card.get("body"), scope, &mut 0)?)]);
+    elements(&body, "body")
 }
 
 /// Fills in the data, repeats what has `$data` with a list, and leaves out what has a
@@ -120,8 +120,17 @@ fn expand(value: &Value, scope: Scope, count: &mut usize) -> Result<Value, Strin
     })
 }
 
-fn elements(items: &Value) -> Result<Vec<Element>, String> {
-    items.list().iter().map(element).collect()
+/// The list called `name` in `item`. It can be left out, but not be something else.
+fn list<'a>(item: &'a Value, name: &str) -> Result<&'a [Value], String> {
+    match item.get(name) {
+        Value::List(items) => Ok(items),
+        Value::Null => Ok(&[]),
+        _ => Err(format!("“{name}” has to be a list.")),
+    }
+}
+
+fn elements(item: &Value, name: &str) -> Result<Vec<Element>, String> {
+    list(item, name)?.iter().map(element).collect()
 }
 
 fn element(item: &Value) -> Result<Element, String> {
@@ -153,12 +162,12 @@ fn element(item: &Value) -> Result<Element, String> {
             wrap: item.get("wrap").is_true(),
         }),
         "Container" => Kind::Container {
-            items: elements(item.get("items"))?,
+            items: elements(item, "items")?,
             emphasis: item.get("style").text().eq_ignore_ascii_case("emphasis"),
         },
         "ColumnSet" => {
-            let column = |column: &Value| Ok((width(column.get("width")), elements(column.get("items"))?));
-            Kind::Columns(item.get("columns").list().iter().map(column).collect::<Result<_, String>>()?)
+            let column = |column: &Value| Ok((width(column.get("width")), elements(column, "items")?));
+            Kind::Columns(list(item, "columns")?.iter().map(column).collect::<Result<_, String>>()?)
         }
         "ProgressBar" => {
             let most = item.get("max").number().unwrap_or(100.0);
@@ -311,6 +320,10 @@ mod tests {
     fn says_what_is_wrong() {
         assert!(body(r#"[{"type":"Media"}]"#, "{}").unwrap_err().contains("Media"));
         assert!(body(r#"[{"type":"TextBlock","text":"${a"}]"#, "{}").is_err());
+        for wrong in ["{}", r#"[{"type":"Container","items":{}}]"#, r#"[{"type":"ColumnSet","columns":"a"}]"#] {
+            assert!(body(wrong, "{}").unwrap_err().contains("list"), "{wrong}");
+        }
+        assert!(build(&Value::Null, &Value::Null).is_err());
         assert!(build(&Value::parse("{}").unwrap(), &Value::Null).is_err());
         let list = format!("[{}0]", "0,".repeat(MOST_ITEMS));
         assert!(body(r#"[{"type":"TextBlock","$data":"${$root}"}]"#, &list).is_err());

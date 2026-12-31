@@ -254,21 +254,26 @@ impl Card {
 
     /// Keeps showing the last version that worked if there's a mistake in this one.
     fn load(&mut self, json: &str) {
-        let card = Value::parse(json).ok_or("This isn’t valid JSON.".to_string());
-        match card.and_then(|card| sources::read(&card).map(|sources| (card, sources))) {
-            Ok((card, sources)) => {
-                let asked = |card: &Value| card.get("driftglass").get("sources").clone();
-                // Otherwise the data it already has is still right.
-                if asked(&card) != asked(&self.card) {
-                    self.sources = sources;
-                    self.version += 1;
-                    self.data.clear();
-                }
-                self.card = card;
-                self.file_error = None;
-            }
-            Err(error) => self.file_error = Some(error),
+        if let Err(error) = self.try_load(json) {
+            self.file_error = Some(error);
         }
+    }
+
+    fn try_load(&mut self, json: &str) -> Result<(), String> {
+        let card = Value::parse(json).ok_or("This isn’t valid JSON.")?;
+        let sources = sources::read(&card)?;
+        let asked = |card: &Value| card.get("driftglass").get("sources").clone();
+        // Then the data it already has is still right.
+        let is_same = asked(&card) == asked(&self.card);
+        let data = if is_same { self.data.clone() } else { Vec::new() };
+        card::build(&card, &Value::Object(data.clone()))?;
+        // Nothing was changed until here, so a mistake leaves the last version as it was.
+        if !is_same {
+            self.sources = sources;
+            self.version += 1;
+        }
+        (self.card, self.data, self.file_error) = (card, data, None);
+        Ok(())
     }
 
     fn arrived(&mut self, arrived: Arrived) {
