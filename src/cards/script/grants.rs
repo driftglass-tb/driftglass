@@ -3,41 +3,23 @@
 use super::super::value::Value;
 use super::web::{Address, Request};
 
+const LONGEST_DETAIL: usize = 300;
+
 /// Something that people have to agree to.
-#[derive(Debug, PartialEq)]
-struct Grant {
-    kind: String,
+struct Grant<'a> {
+    kind: &'a str,
     /// The address or path, with everything that decides what's asked for.
     target: String,
-    /// The fields that it gets.
-    fields: Vec<String>,
+    /// More of them are more of someone's files.
+    days: f64,
+    shape: &'a Value,
 }
 
-fn fields(shape: &Value, path: &str, all: &mut Vec<String>) {
-    let Value::Object(parts) = shape else {
-        all.push(if path.is_empty() { "all of it".into() } else { path.into() });
-        return;
-    };
-    for (kind, inside) in parts {
-        match (kind.as_str(), inside) {
-            ("object", Value::Object(inside)) => {
-                for (name, shape) in inside {
-                    let path = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
-                    fields(shape, &path, all);
-                }
-            }
-            ("either", Value::List(two)) => two.iter().for_each(|shape| fields(shape, path, all)),
-            ("literal", _) => all.push(path.into()),
-            (_, inside) => fields(inside, path, all),
-        }
-    }
-}
-
-fn grants(needs: &Value) -> Vec<Grant> {
-    let Value::Object(needs) = needs else { return Vec::new() };
-    let mut all = Vec::new();
-    for (name, need) in needs {
-        let kind = need.get("type").text();
+fn grants(needs: &Value) -> Vec<Grant<'_>> {
+    let Value::Object(all) = needs else { return Vec::new() };
+    let mut grants = Vec::new();
+    for (_, need) in all {
+        let (kind, shape) = (need.get("type").text(), need.get("shape"));
         let target = match kind {
             "http.get" => format!("{} {}", need.get("address").text(), need.get("headers").json()),
             "files.json" | "files.newest" => need.get("path").text().into(),
@@ -47,70 +29,154 @@ fn grants(needs: &Value) -> Vec<Grant> {
             // Shown as settings, or only about the widget itself.
             _ => continue,
         };
-        let mut names = Vec::new();
-        if *need.get("shape") != Value::Null {
-            fields(need.get("shape"), "", &mut names);
-        }
-        // More days are more of someone's files.
         let days = need.get("days").number().unwrap_or(1.0);
-        names.extend((2..=days as usize).map(|day| format!("day {day}")));
-        all.push(Grant { kind: kind.into(), target: target.clone(), fields: names });
         for hole in Request::read(need).map(|request| request.holes()).unwrap_or_default() {
-            if needs.iter().any(|(other, need)| *other == hole && need.get("type").text() == "setting.secret") {
-                all.push(Grant { kind: "secret".into(), target: format!("{target} {hole}"), fields: Vec::new() });
+            if needs.get(&hole).get("type").text() == "setting.secret" {
+                let target = format!("{target} {hole}");
+                grants.push(Grant { kind: "secret", target, days: 1.0, shape: &Value::Null });
             }
         }
-        let _ = name;
+        grants.push(Grant { kind, target, days, shape });
     }
-    all
+    grants
+}
+
+impl Grant<'_> {
+    fn is_covered(&self, old: &[Grant]) -> bool {
+        old.iter().any(|old| {
+            let is_same = old.kind == self.kind && old.target == self.target;
+            is_same && self.days <= old.days && shape_covers(old.shape, self.shape)
+        })
+    }
+}
+
+/// Whether everything that fits `new` was already given by `old`.
+fn shape_covers(old: &Value, new: &Value) -> bool {
+    let part = |shape: &'_ Value, kind: &str| match shape {
+        Value::Object(parts) if parts.len() == 1 && parts[0].0 == kind => Some(parts[0].1.clone()),
+        _ => None,
+    };
+    if old == new {
+        return true;
+    }
+    if let Some(two) = part(new, "either") {
+        return two.list().iter().all(|new| shape_covers(old, new));
+    }
+    if let Some(two) = part(old, "either") {
+        return two.list().iter().any(|old| shape_covers(old, new));
+    }
+    // Knowing that something is missing isn't something to ask about.
+    if let Some(new) = part(new, "maybe") {
+        return shape_covers(old, &new);
+    }
+    if let Some(old) = part(old, "maybe") {
+        return shape_covers(&old, new);
+    }
+    if let (Some(old), Some(new)) = (part(old, "list"), part(new, "list")) {
+        return shape_covers(&old, &new);
+    }
+    if let (Some(old), Some(Value::Object(new))) = (part(old, "object"), part(new, "object")) {
+        let has = |name: &str| matches!(&old, Value::Object(old) if old.iter().any(|(other, _)| other == name));
+        return new.iter().all(|(name, new)| has(name) && shape_covers(old.get(name), new));
+    }
+    match (old.text(), part(new, "literal")) {
+        ("text", Some(Value::Text(_))) | ("number", Some(Value::Number(_))) | ("boolean", Some(Value::Bool(_))) => true,
+        ("number", None) => new.text() == "percent",
+        _ => false,
+    }
 }
 
 /// Whether `new` asks for nothing that isn't in `old`.
 pub fn covers(old: &Value, new: &Value) -> bool {
     let old = grants(old);
-    grants(new).iter().all(|new| {
-        let same = old.iter().filter(|old| old.kind == new.kind && old.target == new.target);
-        let mut same = same.peekable();
-        same.peek().is_some() && {
-            let known: Vec<&String> = same.flat_map(|old| &old.fields).collect();
-            new.fields.iter().all(|field| known.contains(&field))
-        }
-    })
+    grants(new).iter().all(|new| new.is_covered(&old))
 }
 
-/// A line for everything that it asks for, and which fields that gets.
-pub fn describe(needs: &Value) -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = Vec::new();
-    for Grant { kind, target, fields } in grants(needs) {
-        let host = |text: &str| {
-            let address = text.split([' ', '?', '#', '{']).next().unwrap_or_default();
+/// The names in a shape, for people.
+fn fields(shape: &Value, path: &str, all: &mut Vec<String>) {
+    let mut add = |name: String| {
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    };
+    let Value::Object(parts) = shape else {
+        return if *shape != Value::Null { add(if path.is_empty() { "all of it".into() } else { path.into() }) };
+    };
+    for (kind, inside) in parts {
+        match (kind.as_str(), inside) {
+            ("object", Value::Object(inside)) => {
+                for (name, shape) in inside {
+                    fields(shape, &if path.is_empty() { name.clone() } else { format!("{path}.{name}") }, all);
+                }
+            }
+            ("either", Value::List(two)) => two.iter().for_each(|shape| fields(shape, path, all)),
+            ("literal", _) => fields(&Value::Text(String::new()), path, all),
+            (_, inside) => fields(inside, path, all),
+        }
+    }
+}
+
+/// Something that a widget can do, for people to read.
+#[derive(Debug, PartialEq)]
+pub struct Line {
+    pub what: String,
+    /// Exactly which part, and which fields of that.
+    pub detail: String,
+    /// It's more than what was agreed to before.
+    pub is_new: bool,
+}
+
+/// `before` is what was agreed to for an earlier version, if there was one.
+pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
+    let old = before.map(grants);
+    let mut all: Vec<Line> = Vec::new();
+    for grant in grants(needs) {
+        let target = grant.target.as_str();
+        let host = || {
+            let address = target.split([' ', '?', '#', '{']).next().unwrap_or_default();
             Address::read(address).map(|address| address.host).unwrap_or_default()
         };
-        let place = |path: &str| {
-            // What differs per file or day isn't part of the folder.
-            let fixed: Vec<&str> = path.split('/').take_while(|part| !part.contains('*') && !["{year}", "{month}", "{day}"].contains(part)).collect();
-            let (base, rest) = (fixed.first().copied().unwrap_or_default(), fixed[1.min(fixed.len())..].join("\\"));
-            match base {
-                "{home}" => format!("{rest} in your user folder"),
-                _ => format!("{rest} in the data of your apps"),
-            }
+        // What differs per file or day isn't part of the folder.
+        let is_open = |part: &&str| part.contains('*') || ["{year}", "{month}", "{day}"].contains(part);
+        let parts: Vec<&str> = target.split('/').collect();
+        let fixed = parts.iter().position(|part| is_open(part)).unwrap_or(parts.len());
+        let place = || {
+            let rest = parts[1.min(fixed)..fixed].join("\\");
+            let base = if parts[0] == "{home}" { "your user folder" } else { "the data of your apps" };
+            format!("{rest} in {base}")
         };
-        let line = match kind.as_str() {
-            "http.get" => format!("Gets data from {}", host(&target)),
-            "secret" => format!("Sends the key that you fill in to {}", host(&target)),
-            "files.json" => format!("Reads {}", place(&target)),
-            "files.newest" => format!("Reads files in {}", place(&target)),
-            "link" => format!("Opens {} when you click", host(&target)),
-            "links" => format!("Opens pages on {} when you click", host(&target)),
+        let what = match grant.kind {
+            "http.get" => format!("Gets data from {}", host()),
+            "secret" => format!("Sends the key that you fill in to {}", host()),
+            "files.json" => format!("Reads {}", place()),
+            "files.newest" => format!("Reads files in {}", place()),
+            "link" => format!("Opens {} when you click", host()),
+            "links" => format!("Opens pages on {} when you click", host()),
             "copy" => "Copies text when you click".into(),
             _ => "Sees how busy your PC is".into(),
         };
-        let mut fields: Vec<String> = fields.into_iter().filter(|field| !field.starts_with("day ")).collect();
-        let mut seen = Vec::new();
-        fields.retain(|field| !seen.contains(field) && { seen.push(field.clone()); true });
-        let fields = fields.join(", ");
-        if !all.contains(&(line.clone(), fields.clone())) {
-            all.push((line, fields));
+        let mut names = Vec::new();
+        fields(grant.shape, "", &mut names);
+        let scope = match grant.kind {
+            "files.newest" if parts[fixed..].iter().any(|part| part.starts_with('{')) => {
+                format!("{} of the last {} days", parts[parts.len() - 1], grant.days)
+            }
+            "files.newest" => parts[parts.len() - 1].into(),
+            // Without the site, and without the headers.
+            "http.get" => {
+                let address = target.split(' ').next().unwrap_or_default();
+                address.splitn(4, '/').nth(3).map(|path| format!("/{path}")).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        let mut detail = [scope, names.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
+        if detail.chars().count() > LONGEST_DETAIL {
+            detail = detail.chars().take(LONGEST_DETAIL).collect::<String>() + "… and more";
+        }
+        let is_new = old.as_ref().is_some_and(|old| !grant.is_covered(old));
+        match all.iter_mut().find(|line| line.what == what && line.detail == detail) {
+            Some(line) => line.is_new |= is_new,
+            None => all.push(Line { what, detail, is_new }),
         }
     }
     all
@@ -119,7 +185,7 @@ pub fn describe(needs: &Value) -> Vec<(String, String)> {
 /// Whether it could put something private in the address of a link.
 pub fn can_leak(needs: &Value) -> bool {
     let all = grants(needs);
-    let has = |kinds: &[&str]| all.iter().any(|grant| kinds.contains(&grant.kind.as_str()));
+    let has = |kinds: &[&str]| all.iter().any(|grant| kinds.contains(&grant.kind));
     has(&["links"]) && has(&["files.json", "files.newest", "secret"])
 }
 
@@ -143,14 +209,26 @@ mod tests {
 
     #[test]
     fn says_what_people_agree_to() {
-        let lines = describe(&needs(OLD));
-        let lines: Vec<String> = lines.iter().map(|(line, fields)| format!("{line}: {fields}")).collect();
-        assert_eq!(lines, [
-            "Reads files in .codex\\sessions in your user folder: at, used.percent",
-            "Gets data from api.example.com: all of it",
+        let show = |lines: Vec<Line>| -> Vec<String> {
+            let mark = |is_new: bool| if is_new { " (new)" } else { "" };
+            lines.iter().map(|line| format!("{}{}: {}", line.what, mark(line.is_new), line.detail)).collect()
+        };
+        assert_eq!(show(describe(&needs(OLD), None)), [
+            "Reads files in .codex\\sessions in your user folder: a-*.jsonl of the last 7 days: at, used.percent",
             "Sends the key that you fill in to api.example.com: ",
+            "Gets data from api.example.com: /{city}?k={key}: all of it",
             "Opens pages on example.com when you click: ",
         ]);
+        // Each with what changed, also if the first part is the same.
+        for (from, to, line) in [
+            (r#""days":7"#, r#""days":9"#, "Reads files in .codex\\sessions in your user folder (new): a-*.jsonl of the last 9 days: at, used.percent"),
+            ("a-*.jsonl", "*.jsonl", "Reads files in .codex\\sessions in your user folder (new): *.jsonl of the last 7 days: at, used.percent"),
+            ("/{city}?k", "/all/{city}?k", "Gets data from api.example.com (new): /all/{city}?k={key}: all of it"),
+        ] {
+            let lines = show(describe(&needs(&OLD.replace(from, to)), Some(&needs(OLD))));
+            assert!(lines.contains(&line.to_string()), "{lines:?}");
+        }
+        assert!(describe(&needs(OLD), Some(&needs(OLD))).iter().all(|line| !line.is_new));
         assert!(can_leak(&needs(OLD)));
         assert!(!can_leak(&needs(r#"{"site":{"type":"links","site":"https://example.com"},"cpu":{"type":"system.cpu"}}"#)));
     }
@@ -162,7 +240,7 @@ mod tests {
         for (from, to) in [
             (r#""days":7"#, r#""days":3"#),
             (r#""at":"time","used""#, r#""at":"time","used""#),
-            (r#"{"maybe":{"object":{"percent":"percent"}}}"#, r#"{"object":{"percent":"number"}}"#),
+            (r#"{"maybe":{"object":{"percent":"percent"}}}"#, r#"{"object":{"percent":"percent"}}"#),
             (r#""title":"City""#, r#""title":"Town""#),
             (r#""site": {"#, r#""renamed": {"#),
             (r#","site": {"type":"links","site":"https://example.com"}"#, ""),
@@ -182,6 +260,32 @@ mod tests {
         ] {
             assert!(OLD.contains(from), "{from}");
             assert!(!covers(&old, &needs(&OLD.replace(from, to))), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_shape_that_gives_more_is_noticed() {
+        let covers = |old: &str, new: &str| shape_covers(&needs(old), &needs(new));
+        for (old, new) in [
+            (r#""number""#, r#""percent""#),
+            (r#""text""#, r#"{"literal":"a"}"#),
+            (r#"{"maybe":"text"}"#, r#""text""#),
+            (r#"{"either":["text","number"]}"#, r#"{"either":["number",{"literal":"a"}]}"#),
+            (r#"{"list":{"object":{"a":"text","b":"text"}}}"#, r#"{"list":{"object":{"b":"text"}}}"#),
+        ] {
+            assert!(covers(old, new), "{old} {new}");
+        }
+        for (old, new) in [
+            (r#"{"literal":"a"}"#, r#""text""#),
+            (r#"{"literal":"a"}"#, r#"{"literal":"b"}"#),
+            (r#""percent""#, r#""number""#),
+            (r#"{"object":{"a.b":"text"}}"#, r#"{"object":{"a":{"object":{"b":"text"}}}}"#),
+            (r#"{"object":{"a":"text"}}"#, r#"{"object":{"a":"text","b":{"maybe":"text"}}}"#),
+            (r#"{"object":{"a":"text"}}"#, r#"{"list":{"object":{"a":"text"}}}"#),
+            (r#"{"either":["text",{"object":{"a":"text"}}]}"#, r#"{"object":{"a":"text","b":"text"}}"#),
+            (r#""text""#, r#""boolean""#),
+        ] {
+            assert!(!covers(old, new), "{old} {new}");
         }
     }
 }

@@ -38,7 +38,8 @@ What you build is signed for your own PC, and doesn't run anywhere else. For oth
 Everyone who gets it sees what it needs before it runs, and that nobody reviewed it. For a new version, raise the
 `version`. People are only asked again if it needs more than before.
 
-For a repository of a team, add a `driftglass.json` with who can publish: `{"publishers": ["you", "someone-else"]}`.
+For a repository of a team, it has to have a `driftglass.json` that says who can publish. The answer to your first try
+says exactly what to put in it.
 
 ## An example
 

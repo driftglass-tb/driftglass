@@ -21,6 +21,8 @@ const SETTING: &str = "setting/";
 /// More than anyone can do while a script is busy.
 const MOST_EVENTS: usize = 100;
 const LONGEST_COPY: usize = 100_000;
+/// Of what a widget can do, on one page.
+const LINES: usize = 5;
 
 fn scale(hwnd: HWND) -> f32 {
     Monitor::get(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
@@ -189,6 +191,7 @@ impl Card {
             }
             Action::Done => self.finish_settings(),
             Action::Allow => self.allow(),
+            Action::More => self.ask_page += 1,
             Action::Refuse => {
                 // Not right away, because this is still being used.
                 let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -439,17 +442,17 @@ impl Card {
         all.push(element(8.0, text(who, 13.0, is_reviewed, false, Color::Default)));
         let needs = self.card.get("needs");
         let remembered = Remembered::load().unwrap_or_default();
-        let before = remembered.before(origin).map(trust::describe);
-        let lines = trust::describe(needs);
+        let lines = trust::describe(needs, remembered.before(origin));
         if lines.is_empty() {
             all.push(element(8.0, line("It can’t see or do anything outside its own window.")));
         }
-        for (what, fields) in lines {
-            let is_new = before.as_ref().is_some_and(|before| !before.contains(&(what.clone(), fields.clone())));
-            let what = format!("• {what}{}", if is_new { " (new)" } else { "" });
-            all.push(element(8.0, text(what, 13.0, is_new, false, Color::Default)));
-            if !fields.is_empty() {
-                all.push(element(1.0, text(format!("   {fields}"), 11.5, false, true, Color::Default)));
+        // A few at a time, so that it always fits, and can only be agreed to at the end.
+        let is_last = (self.ask_page + 1) * LINES >= lines.len();
+        for line in lines.into_iter().skip(self.ask_page * LINES).take(LINES) {
+            let what = format!("• {}{}", line.what, if line.is_new { " (new)" } else { "" });
+            all.push(element(8.0, text(what, 13.0, line.is_new, false, Color::Default)));
+            if !line.detail.is_empty() {
+                all.push(element(1.0, text(format!("   {}", line.detail), 11.5, false, true, Color::Default)));
             }
         }
         if trust::can_leak(needs) {
@@ -457,7 +460,11 @@ impl Card {
         }
         let button = |label: &str, does: Action, primary: bool| Kind::Button { text: label.into(), does, primary, wide: true };
         let yes = if is_reviewed { "Turn on" } else { "Turn on anyway" };
-        all.push(element(14.0, button(yes, Action::Allow, is_reviewed)));
+        if is_last {
+            all.push(element(14.0, button(yes, Action::Allow, is_reviewed)));
+        } else {
+            all.push(element(14.0, button("See what else it can do", Action::More, is_reviewed)));
+        }
         all.push(element(6.0, button("Not now", Action::Refuse, !is_reviewed)));
         all
     }

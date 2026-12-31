@@ -60,6 +60,8 @@ const PADDING: f32 = 14.0;
 /// Above the docks.
 const FIRST_GAP: (f32, f32) = (10.0, 80.0);
 const TICK_MS: u32 = 1000;
+
+const BLOCKED: &str = "Driftglass has blocked this widget, because something is wrong with it.";
 /// The screen is about to show something new, for what moves.
 const WM_FRAME: u32 = WM_APP + 2;
 
@@ -116,6 +118,7 @@ struct Card {
     /// Where the script is from, and whether we're still asking if it may run.
     origin: Option<Origin>,
     is_asking: bool,
+    ask_page: usize,
     /// When to look for a new list of what's blocked. Nothing while it's on its way.
     check_blocked: Option<Instant>,
     /// It can't start without one.
@@ -234,6 +237,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             events: Vec::new(),
             origin: None,
             is_asking: false,
+            ask_page: 0,
             check_blocked: Some(Instant::now()),
             needs_list: false,
             in_settings: false,
@@ -413,6 +417,8 @@ impl Card {
                 let file = file.clone();
                 if self.is_script {
                     if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
+                        // Nothing of a package that isn't right keeps running.
+                        self.stop_script();
                         self.file_error = Some(error);
                     }
                 } else {
@@ -433,6 +439,8 @@ impl Card {
             if (is_ours || self.needs_list) && Blocked::saved().is_none_or(|(_, is_old)| is_old) {
                 self.get_blocked();
             }
+            // Maybe another widget got a new one.
+            self.stop_if_blocked();
         }
         if std::mem::take(&mut self.is_unsaved) {
             self.save();
@@ -472,10 +480,9 @@ impl Card {
 
     fn blocked_arrived(&mut self, result: Result<(), String>) {
         self.check_blocked = Some(Instant::now() + Duration::from_secs(60));
-        let is_blocked = |origin: &Origin| Blocked::saved().is_some_and(|(list, _)| list.has(origin));
         match result {
-            // It was waiting for this, or has to stop.
-            Ok(()) if self.needs_list || self.origin.as_ref().is_some_and(is_blocked) => self.changed = None,
+            Ok(()) if self.needs_list => self.changed = None, // it was waiting for this
+            Ok(()) => self.stop_if_blocked(),
             Err(error) if self.needs_list => {
                 self.file_error = Some(error);
                 self.draw();
@@ -484,11 +491,21 @@ impl Card {
         }
     }
 
+    /// Without reading the package again, because that could have been changed.
+    fn stop_if_blocked(&mut self) {
+        let is_blocked = |origin: &Origin| Blocked::saved().is_some_and(|(list, _)| list.has(origin));
+        if self.origin.as_ref().is_some_and(is_blocked) {
+            self.stop_script();
+            self.file_error = Some(BLOCKED.into());
+            self.draw();
+        }
+    }
+
     /// Stops the last one, if there is one, and shows nothing of it.
     fn stop_script(&mut self) {
         self.save();
         (self.worker, self.saved, self.origin) = (None, None, None);
-        (self.is_asking, self.needs_list) = (false, false);
+        (self.is_asking, self.ask_page, self.needs_list) = (false, 0, false);
         self.items.clear();
         self.sources.clear();
         self.data_error = None;
@@ -501,23 +518,22 @@ impl Card {
     fn load_script(&mut self, folder: &Path) -> Result<(), String> {
         let package = Package::read(folder)?;
         let remembered = Remembered::load()?;
-        let origin = trust::origin(&package, &script::signature(folder)?, &remembered).inspect_err(|_| self.stop_script())?;
+        let origin = trust::origin(&package, &script::signature(folder)?, &remembered)?;
+        sources::read_needs(package.manifest.get("needs"))?;
         if origin.level != trust::Level::Own {
             let Some((blocked, _)) = Blocked::saved() else {
                 self.stop_script();
+                self.file_error = Some("Checking if this widget is blocked…".into());
                 (self.needs_list, self.check_blocked) = (true, Some(Instant::now()));
-                return Err("Checking if this widget is blocked…".into());
+                return Ok(());
             };
             if blocked.has(&origin) {
-                self.stop_script();
-                self.origin = Some(origin);
-                return Err("Driftglass has blocked this widget, because something is wrong with it.".into());
+                return Err(BLOCKED.into());
             }
         }
         let Package { manifest, script, .. } = package;
         if !remembered.allows(&origin, manifest.get("needs")) {
             self.stop_script();
-            sources::read_needs(manifest.get("needs"))?;
             (self.card, self.origin, self.is_asking, self.file_error) = (manifest, Some(origin), true, None);
             return Ok(());
         }

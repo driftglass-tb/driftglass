@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 const version = '5.9.3';
@@ -11,7 +11,7 @@ const address = `https://registry.npmjs.org/typescript/-/typescript-${version}.t
 const checksum = 'jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==';
 
 const home = join(process.env.LOCALAPPDATA ?? '.', 'Driftglass', 'toolkit');
-const folder = process.env.DRIFTGLASS_TYPESCRIPT ?? join(home, `typescript-${version}`);
+const folder = resolve(process.env.DRIFTGLASS_TYPESCRIPT ?? join(home, `typescript-${version}`));
 
 export const about = `TypeScript ${version}, about 4 MB, from npmjs.org`;
 export const isThere = () => existsSync(join(folder, 'lib', 'typescript.js'));

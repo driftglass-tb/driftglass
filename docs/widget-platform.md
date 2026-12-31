@@ -235,7 +235,7 @@ that others can run are made in public, by a workflow on GitHub in a repository 
 1. A developer opens an issue there, with their public repository and a commit. **Publish** in the toolkit
    fills it in. That starts the workflow, without anyone having to approve it.
 2. The workflow checks that it's theirs: whoever opened the issue owns the repository, or is in the list
-   of publishers in a file in it. The publisher is the owner of the repository. An `id` belongs to the
+   of publishers in a file in it, by the number of their account. The publisher is the owner of the repository. An `id` belongs to the
    first repository of that owner that used it.
 3. One job compiles exactly that commit, with a fixed version of the compiler. It never runs the widget's
    code, and it can't reach the key.
