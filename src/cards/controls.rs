@@ -5,7 +5,7 @@ use super::card::{Action, Align, Color, Element, Input, Kind, Text};
 use super::script;
 use super::script::saved::LONGEST_SECRET;
 use super::value::Value;
-use super::view::Control;
+use super::view::{Control, Placed};
 use super::{Card, store};
 use crate::monitor::Monitor;
 use crate::start::act;
@@ -43,7 +43,36 @@ fn key_name(key: VIRTUAL_KEY) -> Option<String> {
     })
 }
 
+/// Whether what someone pressed or chose is still there. Its function can have another number.
+fn is_same(one: &Control, other: &Control) -> bool {
+    match (one, other) {
+        (Control::Button(Action::Script(_)), Control::Button(Action::Script(_))) => true,
+        (Control::Input(one), Control::Input(other)) => one.name == other.name,
+        (Control::Canvas { .. }, Control::Canvas { .. }) => true,
+        (Control::Button(one), Control::Button(other)) => one == other,
+        _ => false,
+    }
+}
+
 impl Card {
+    /// Something else in the same place isn't what was pressed or chosen.
+    pub fn show_controls(&mut self, placed: Vec<Placed>) {
+        let before = [self.usage.pressed, self.usage.focus].map(|index| self.control(index?).cloned());
+        self.placed = placed;
+        let still = |index: Option<usize>, before: &Option<Control>| {
+            let before = before.as_ref()?;
+            if self.control(index?).is_some_and(|now| is_same(before, now)) {
+                return index;
+            }
+            // An input can move, and stays the one that's typed in.
+            let mut all = self.placed.iter().filter_map(|placed| placed.control.as_ref());
+            matches!(before, Control::Input(_)).then(|| all.position(|now| is_same(before, now))).flatten()
+        };
+        let (pressed, focus) = (still(self.usage.pressed, &before[0]), still(self.usage.focus, &before[1]));
+        (self.usage.pressed, self.usage.focus) = (pressed, focus);
+        self.fill_inputs();
+    }
+
     fn control(&self, index: usize) -> Option<&Control> {
         self.placed.iter().filter_map(|placed| placed.control.as_ref()).nth(index)
     }
@@ -264,7 +293,7 @@ impl Card {
     }
 
     /// Gives new inputs their value, and forgets those that are gone.
-    pub fn fill_inputs(&mut self) {
+    fn fill_inputs(&mut self) {
         let mut names = Vec::new();
         for placed in &self.placed {
             let Some(Control::Input(input)) = &placed.control else { continue };
@@ -304,13 +333,22 @@ impl Card {
     }
 
     pub fn open_settings(&mut self) {
-        (self.in_settings, self.usage.focus) = (true, None);
+        self.show_settings(true);
         self.draw();
     }
 
     fn close_settings(&mut self) {
-        (self.in_settings, self.settings_error, self.usage.focus) = (false, None, None);
+        self.show_settings(false);
         self.draw();
+    }
+
+    /// Nothing that was typed goes from our settings to the inputs of the script, or back.
+    pub fn show_settings(&mut self, show: bool) {
+        (self.in_settings, self.settings_error) = (show, None);
+        (self.usage.focus, self.usage.pressed, self.half) = (None, None, None);
+        self.usage.fields.clear();
+        self.given.clear();
+        self.placed.clear();
     }
 
     /// Gives them to the script, and to the web requests that they're in.
@@ -325,7 +363,12 @@ impl Card {
                 store(&mut self.data, &name, value);
             }
         }
-        self.sources.iter_mut().for_each(|source| source.settings_changed());
+        for source in &mut self.sources {
+            if source.settings_changed() {
+                self.changes.push(source.name.clone());
+                store(&mut self.data, &source.name, script::loading());
+            }
+        }
         self.refresh_sources();
         self.update();
     }
@@ -334,7 +377,7 @@ impl Card {
         let Some(saved) = &mut self.saved else { return };
         let settings: Vec<(String, String)> =
             saved.settings().map(|(name, need)| (name.clone(), need.get("type").text().to_string())).collect();
-        self.settings_error = None;
+        let mut all = Vec::new();
         for (name, kind) in settings {
             let Some(field) = self.usage.fields.get(&format!("{SETTING}{name}")) else { continue };
             let text = field.text.trim();
@@ -344,11 +387,13 @@ impl Card {
                 "setting.number" => text.replace(',', ".").parse().map_or(Value::Null, Value::Number),
                 _ => Value::Text(text.into()),
             };
-            if let Err(error) = saved.set(&name, value) {
-                self.settings_error = Some(error);
-                return;
-            }
+            all.push((name, value));
         }
+        if let Err(error) = saved.set_all(all) {
+            self.settings_error = Some(error);
+            return;
+        }
+        self.settings_error = None;
         self.settings_changed();
         if self.settings_error.is_none() {
             self.close_settings();
@@ -393,4 +438,29 @@ impl Card {
 
 fn insert(field: &mut Field, input: &Input, text: &str) {
     if input.is_secret { field.insert_within(text, LONGEST_SECRET) } else { field.insert(text) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_is_only_for_what_was_there() {
+        let button = |does: Action| Control::Button(does);
+        let open = |address: &str| button(Action::Open("site".into(), Some(address.into())));
+        let input = |name: &str| Control::Input(Input { name: name.into(), ..Default::default() });
+        // Every view gives functions another number.
+        assert!(is_same(&button(Action::Script(1.0)), &button(Action::Script(2.0))));
+        assert!(is_same(&open("https://a.com/"), &open("https://a.com/")));
+        assert!(is_same(&input("a"), &input("a")));
+        for (pressed, now) in [
+            (button(Action::Script(1.0)), open("https://a.com/")),
+            (open("https://a.com/"), open("https://b.com/")),
+            (button(Action::Script(1.0)), button(Action::Copy("copy".into(), "x".into()))),
+            (button(Action::Done), button(Action::Script(1.0))),
+            (input("a"), input("b")),
+        ] {
+            assert!(!is_same(&pressed, &now), "{pressed:?} {now:?}");
+        }
+    }
 }

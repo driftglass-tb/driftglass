@@ -143,10 +143,21 @@ impl Saved {
         } else if self.need(name).get("type").text() == "storage" {
             // Only what's in the shape, as for anything else that a script can put somewhere.
             value = Shape::read(self.need(name).get("shape"))?.pick(&value, PICKED).ok_or("That can’t be stored.")?;
+            self.check(name, &value)?; // it can be larger, with what was missing
         }
         self.values.retain(|(other, _)| other != name);
         self.values.push((name.into(), value));
         Ok(())
+    }
+
+    /// All of them, or none if one isn't right.
+    pub fn set_all(&mut self, all: Vec<(String, Value)>) -> Result<(), String> {
+        let before = self.values.clone();
+        let result = all.into_iter().try_for_each(|(name, value)| self.set(&name, value));
+        if result.is_err() {
+            self.values = before;
+        }
+        result
     }
 
     /// Only storage. The script can't change settings.
@@ -265,6 +276,11 @@ mod tests {
         assert!(saved.store("city", &text("x")).is_err());
         assert!(saved.store("key", &text("x")).is_err());
         assert!(saved.store("new", &text("x")).is_err());
+        // What's filled in counts too, or it would be gone the next time.
+        let fields = (0..20).map(|n| format!(r#""{n}{}":{{"maybe":"text"}}"#, "x".repeat(50))).collect::<Vec<_>>().join(",");
+        let needs = format!(r#"{{"a":{{"type":"storage","shape":{{"list":{{"object":{{{fields}}}}}}},"default":[]}}}}"#);
+        let many = Value::parse(&format!("[{}]", vec!["{}"; 500].join(","))).unwrap();
+        assert!(Saved::for_test(&needs).store("a", &many).is_err());
         assert!(saved.fill("best").is_none() && saved.fill("now").is_none());
     }
 
@@ -272,6 +288,8 @@ mod tests {
     fn settings_are_checked() {
         let mut saved = Saved::for_test(NEEDS);
         assert_eq!(saved.set("days", Value::Number(8.0)).unwrap_err(), "“Days” has to be a number from 1 up to 7.");
+        assert!(saved.set_all(vec![("city".into(), text("Ede")), ("days".into(), Value::Number(8.0))]).is_err());
+        assert_eq!(saved.value("city"), text("Delft"));
         assert!(saved.set("unit", text("K")).is_err());
         assert!(saved.set("city", text(&"x".repeat(301))).is_err());
         for need in [

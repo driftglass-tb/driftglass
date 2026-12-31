@@ -248,6 +248,7 @@ pub fn run(which: &str) -> AnyResult<()> {
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message); // for what's typed
             DispatchMessageW(&message);
         }
         if let Some(card) = CARD.take() {
@@ -311,6 +312,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_MOUSELEAVE => with_card(Card::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
+        WM_CAPTURECHANGED => with_card(|card| card.usage.pressed = None),
         WM_CHAR => with_card(|card| card.typed(wp.0 as u16)),
         WM_KEYDOWN => {
             let mut is_used = false;
@@ -456,7 +458,7 @@ impl Card {
         self.data.extend(saved.for_script());
         self.changes = self.data.iter().map(|(name, _)| name.clone()).collect();
         self.events.clear();
-        self.in_settings = saved.is_incomplete();
+        self.show_settings(saved.is_incomplete());
         self.saved = Some(saved);
         let is_moving = sources.iter().any(Source::is_fast);
         if is_moving && !IS_MOVING.load(Ordering::Relaxed) {
@@ -501,8 +503,8 @@ impl Card {
             }
             match what {
                 What::Data(name, data) => {
-                    if let Some(source) = self.sources.iter_mut().find(|source| source.name == name) {
-                        source.arrived();
+                    let source = self.sources.iter_mut().find(|source| source.name == name);
+                    if source.is_some_and(Source::arrived) {
                         self.changes.push(name.clone());
                         store(&mut self.data, &name, data);
                         self.update();
@@ -584,8 +586,7 @@ impl Card {
             bottom = self.painter.place(&error, (PADDING, top), inside, &mut placed)?;
         }
 
-        self.placed = placed;
-        self.fill_inputs();
+        self.show_controls(placed);
         let scale = monitor.dpi as f32 / 96.0;
         let screen = monitor.bounds;
         let height = ((bottom + PADDING).max(least) * scale).ceil() as i32;

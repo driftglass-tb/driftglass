@@ -1,14 +1,19 @@
 //! A minimal HTTPS GET using Windows' own WinHTTP.
 
 use std::ffi::c_void;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::NetworkManagement::IpHelper::{GetBestRoute2, MIB_IPFORWARD_ROW2};
 use windows::Win32::Networking::WinHttp::*;
+use windows::Win32::Networking::WinSock::SOCKADDR_INET;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 const TIMEOUT_MS: i32 = 15_000;
 pub const MAX_REPLY: usize = 1 << 20;
+/// For a whole reply to a widget.
+const LONGEST: Duration = Duration::from_secs(30);
 
 /// Closes itself. Declared in order, these close children before parents.
 struct Handle(*mut c_void);
@@ -84,7 +89,7 @@ pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
     ) {
         unsafe {
             let address = PCWSTR(address.cast()).to_string().unwrap_or_default();
-            if refused != 0 && !address.parse().is_ok_and(is_public) {
+            if refused != 0 && !address.parse().is_ok_and(|address| is_public(address) && !is_near(address)) {
                 (*(refused as *const AtomicBool)).store(true, Ordering::Relaxed);
                 let _ = WinHttpCloseHandle(request); // which stops it
             }
@@ -114,12 +119,16 @@ pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
         ))?;
         let off = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off.to_ne_bytes()))?;
-        WinHttpSetStatusCallback(request.0, Some(connecting), WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, 0);
+        let events = WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER;
+        let before = WinHttpSetStatusCallback(request.0, Some(connecting), events, 0);
+        if before.is_some_and(|before| before as usize == usize::MAX) {
+            return Err(Error::from_thread()); // never without that check
+        }
         let headers: Vec<u16> = headers.encode_utf16().collect();
         let headers = (!headers.is_empty()).then_some(headers.as_slice());
         let sent = WinHttpSendRequest(request.0, headers, None, 0, 0, &raw const refused as usize)
             .and_then(|()| WinHttpReceiveResponse(request.0, std::ptr::null_mut()))
-            .and_then(|()| read_reply(&request, MAX_REPLY));
+            .and_then(|()| read_reply(&request, MAX_REPLY, LONGEST));
         if refused.load(Ordering::Relaxed) {
             std::mem::forget(request); // it's closed already
         }
@@ -129,6 +138,24 @@ pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
         return Err(Error::new(E_FAIL, "That address isn’t on the web, so it wasn’t contacted."));
     }
     result
+}
+
+/// Whether it's this PC or on its own network, also with an address that others can reach.
+fn is_near(address: IpAddr) -> bool {
+    let to: SOCKADDR_INET = SocketAddr::new(address, 0).into();
+    let (mut route, mut from) = (MIB_IPFORWARD_ROW2::default(), SOCKADDR_INET::default());
+    let found = unsafe { GetBestRoute2(None, 0, None, &to, 0, &mut route, &mut from) };
+    if found.is_err() {
+        return true; // there's no way to it at all
+    }
+    let is_direct = unsafe {
+        match address {
+            IpAddr::V4(_) => route.NextHop.Ipv4.sin_addr.S_un.S_addr == 0,
+            IpAddr::V6(_) => route.NextHop.Ipv6.sin6_addr.u.Byte == [0; 16],
+        }
+    };
+    // A VPN can also be direct, but then for much more than one network.
+    is_direct && route.DestinationPrefix.PrefixLength >= if address.is_ipv4() { 16 } else { 48 }
 }
 
 /// Not this PC, the local network, or something with a special meaning.
@@ -191,11 +218,12 @@ fn request(host: &str, local: Option<u16>, path: &str, agent: PCWSTR, most: usiz
         ))?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
-        read_reply(&request, most)
+        read_reply(&request, most, Duration::MAX)
     }
 }
 
-fn read_reply(request: &Handle, most: usize) -> Result<Vec<u8>> {
+fn read_reply(request: &Handle, most: usize, longest: Duration) -> Result<Vec<u8>> {
+    let start = Instant::now();
     unsafe {
         let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
         WinHttpQueryHeaders(
@@ -222,6 +250,10 @@ fn read_reply(request: &Handle, most: usize) -> Result<Vec<u8>> {
             if reply.len() > most {
                 return Err(Error::new(E_FAIL, "reply too large"));
             }
+            // Every part can be in time, and all of it still take forever.
+            if start.elapsed() > longest {
+                return Err(Error::new(E_FAIL, "The reply took too long"));
+            }
         }
     }
 }
@@ -241,6 +273,17 @@ mod tests {
             "::ffff:1.1.1.1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001:db8::1", "2001::1",
         ] {
             assert!(!is_public(address.parse().unwrap()), "{address}");
+        }
+    }
+
+    #[test]
+    fn knows_its_own_network() {
+        assert!(is_near("127.0.0.1".parse().unwrap()));
+        // The address that this PC would use to get out, if it's online.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("1.1.1.1:443").is_ok() {
+            assert!(is_near(socket.local_addr().unwrap().ip()));
+            assert!(!is_near("1.1.1.1".parse().unwrap()));
         }
     }
 
