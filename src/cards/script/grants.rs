@@ -3,7 +3,8 @@
 use super::super::value::Value;
 use super::web::{Address, Request};
 
-const LONGEST_DETAIL: usize = 300;
+/// On one page. With everything around it, that fits on a small screen.
+const LONGEST_DETAIL: usize = 200;
 
 /// Something that people have to agree to.
 struct Grant<'a> {
@@ -54,9 +55,8 @@ impl Grant<'_> {
 fn chooses(shape: &Value) -> bool {
     let Value::Object(parts) = shape else { return false };
     parts.iter().any(|(kind, inside)| match (kind.as_str(), inside) {
-        ("literal", _) => true,
+        ("literal" | "either", _) => true,
         ("object", Value::Object(fields)) => fields.iter().any(|(_, shape)| chooses(shape)),
-        ("either", Value::List(two)) => two.iter().any(chooses),
         (_, inside) => chooses(inside),
     })
 }
@@ -143,10 +143,28 @@ pub struct Line {
     pub is_new: bool,
 }
 
+/// Characters that take no room, or that change the order of others.
+const UNSEEN: [std::ops::RangeInclusive<char>; 14] = [
+    '\u{AD}'..='\u{AD}',
+    '\u{34F}'..='\u{34F}',
+    '\u{61C}'..='\u{61C}',
+    '\u{115F}'..='\u{1160}',
+    '\u{17B4}'..='\u{17B5}',
+    '\u{180B}'..='\u{180F}',
+    '\u{200B}'..='\u{200F}',
+    '\u{2028}'..='\u{202E}',
+    '\u{2060}'..='\u{206F}',
+    '\u{3164}'..='\u{3164}',
+    '\u{FE00}'..='\u{FE0F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFA0}'..='\u{FFA0}',
+    '\u{E0000}'..='\u{E0FFF}',
+];
+
 /// `before` is what was agreed to for an earlier version, if there was one.
 pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
     let old = before.map(grants);
-    let mut all: Vec<Line> = Vec::new();
+    let mut whole: Vec<(String, String, bool)> = Vec::new();
     for grant in grants(needs) {
         let target = grant.target.as_str();
         let host = || {
@@ -187,22 +205,27 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
             _ => String::new(),
         };
         // A name can have anything in it, also what would look like something else here.
-        let is_shown = |c: char| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}');
+        let is_shown = |c: char| !c.is_control() && !UNSEEN.iter().any(|unseen| unseen.contains(&c));
         let plain = |text: String| text.chars().map(|c| if is_shown(c) { c } else { '\u{FFFD}' }).collect::<String>();
         let what = plain(what);
         let mut detail = [scope, names.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
         detail = plain(detail);
         let is_new = old.as_ref().is_some_and(|old| !grant.is_covered(old));
+        if let Some((.., was_new)) = whole.iter_mut().find(|(other, old, _)| *other == what && *old == detail) {
+            *was_new |= is_new;
+        } else {
+            whole.push((what, detail, is_new));
+        }
+    }
+    let mut all = Vec::new();
+    for (what, detail, is_new) in whole {
         // In parts that fit on a page. Leaving some out would be a way to hide them.
         let characters: Vec<char> = detail.chars().collect();
         let mut parts: Vec<String> = characters.chunks(LONGEST_DETAIL).map(|part| part.iter().collect()).collect();
         parts.resize(parts.len().max(1), String::new());
         for (index, detail) in parts.into_iter().enumerate() {
             let what = if index == 0 { what.clone() } else { format!("{what}, and also") };
-            match all.iter_mut().find(|line| line.what == what && line.detail == detail) {
-                Some(line) => line.is_new |= is_new,
-                None => all.push(Line { what, detail, is_new }),
-            }
+            all.push(Line { what, detail, is_new });
         }
     }
     all
@@ -259,7 +282,9 @@ mod tests {
         let many = format!(r#"{{"a":{{"type":"files.json","path":"{{home}}/a.json","shape":{{"object":{{{names}}}}}}}}}"#);
         let lines = describe(&needs(&many), None);
         assert!(lines.len() > 2 && lines.iter().map(|line| line.detail.as_str()).collect::<String>().ends_with("name99"));
-        let odd = needs(r#"{"a":{"type":"files.json","path":"{home}/a.json","shape":{"object":{"a\n\n\u202Eb":"text"}}}}"#);
+        let long = format!(r#"{{"a":{{"type":"files.json","path":"{{home}}/a.json","shape":{{"object":{{"{}":"text"}}}}}}}}"#, "x".repeat(700));
+        assert_eq!(describe(&needs(&long), None).iter().map(|line| line.detail.len()).sum::<usize>(), 700);
+        let odd = needs(r#"{"a":{"type":"files.json","path":"{home}/a.json","shape":{"object":{"a\n\uFEFF\u202Eb":"text"}}}}"#);
         assert_eq!(describe(&odd, None)[0].detail, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
         assert!(can_leak(&needs(OLD)));
         assert!(!can_leak(&needs(r#"{"site":{"type":"links","site":"https://example.com"},"cpu":{"type":"system.cpu"}}"#)));
@@ -322,6 +347,7 @@ mod tests {
             ),
             (r#""text""#, r#""boolean""#),
             (r#"{"object":{"kind":{"literal":"a"},"b":"text"}}"#, r#"{"object":{"b":"text"}}"#),
+            (r#"{"object":{"kind":{"either":["text","boolean"]},"b":"text"}}"#, r#"{"object":{"b":"text"}}"#),
             (r#"{"object":{"kind":{"literal":"a"}}}"#, r#"{"object":{"kind":{"maybe":{"literal":"a"}}}}"#),
         ] {
             assert!(!covers(old, new), "{old} {new}");
