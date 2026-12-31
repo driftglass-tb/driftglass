@@ -1,8 +1,8 @@
 # Widget platform: the plan
 
 **This is being built**, and [the steps](#order) say how far it is. It's the plan for widgets that people
-write as code, and that get exactly what they say they need. What works today is in [Native cards](cards.md) and
-[Writing extensions](extensions.md).
+write as code, and that get exactly what they say they need. [Making widgets](widgets.md) is how to write one.
+What works in released versions is in [Native cards](cards.md) and [Writing extensions](extensions.md).
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
 - **A widget lists what it needs.** Driftglass gets those things for it. There's no way to ask for more.
@@ -36,7 +36,10 @@ const Session = object({
 });
 
 export default widget({
+  id: "usage",
   title: "AI usage limits",
+  description: "How much of the limits of Claude Code and Codex is used",
+  version: "1.0",
   size: "wide",
   needs: {
     now: clock({ every: 30 }),
@@ -290,7 +293,7 @@ Each step works by itself, and ends with something to try.
    can't open a file that isn't open to every app, reach the web, start a program or hang Driftglass.
 2. ✅ **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
    a small game work, and the canvas has been measured.
-3. **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
+3. ✅ **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
    a widget with only the documentation.
 4. **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
    catalog receipt and a wrong key.
@@ -303,5 +306,5 @@ exe 1 MB larger.
 To try it, in a debug build:
 
 ```powershell
-cargo run -- --card "script:$PWD\widgets\usage" # or clock, weather or snake
+cargo run -- --card "script:$PWD\widgets\usage\build" # or clock, weather or snake
 ```

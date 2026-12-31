@@ -2,6 +2,7 @@
   "format": 1,
   "id": "clock",
   "title": "Clock",
+  "description": "A clock with hands",
   "version": "1.0",
   "size": "small",
   "needs": {
@@ -14,5 +15,9 @@
       "title": "Show the seconds",
       "default": true
     }
+  },
+  "compiler": "1.0",
+  "files": {
+    "widget.js": "6f2dbb458cb1288f1f2b276f2800f263fe82f8296e8000c902a90d8dff0c8680"
   }
 }

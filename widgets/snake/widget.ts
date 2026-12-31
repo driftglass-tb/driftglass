@@ -1,9 +1,14 @@
-import { button, canvas, clock, fill, number, row, storage, text, title, widget } from "driftglass";
+import { type Stored, button, canvas, clock, fill, number, row, storage, text, title, widget } from "driftglass";
 
 const [WIDE, HIGH, SIDE] = [27, 18, 12];
 const STEP = 110;
 
-let snake, way, next, food, last, over;
+type Spot = readonly [x: number, y: number];
+
+let snake: Spot[] = [];
+let [way, next, food]: [Spot, Spot, Spot] = [[1, 0], [1, 0], [0, 0]];
+let last = 0;
+let over = false;
 const start = () => {
   snake = [[8, 9], [7, 9], [6, 9]];
   [way, next, last, over] = [[1, 0], [1, 0], 0, false];
@@ -15,17 +20,22 @@ const place = () => {
 };
 start();
 
-const ways = { up: [0, -1], w: [0, -1], down: [0, 1], s: [0, 1], left: [-1, 0], a: [-1, 0], right: [1, 0], d: [1, 0] };
-const turn = (key) => {
-  if (over && (key === "space" || key === "enter")) return start();
+const ways: Record<string, Spot> = { up: [0, -1], w: [0, -1], down: [0, 1], s: [0, 1], left: [-1, 0], a: [-1, 0], right: [1, 0], d: [1, 0] };
+const turn = (key: string) => {
+  if (over && (key === "space" || key === "enter")) {
+    start();
+    return;
+  }
   const to = ways[key];
   // Not back into itself.
   if (to && to[0] !== -way[0] && to[1] !== -way[1]) next = to;
 };
 
-const move = (best) => {
+const move = (best: Stored<number>) => {
   way = next;
-  const head = [snake[0][0] + way[0], snake[0][1] + way[1]];
+  const [first] = snake;
+  if (!first) return;
+  const head: Spot = [first[0] + way[0], first[1] + way[1]];
   const isOut = head[0] < 0 || head[1] < 0 || head[0] >= WIDE || head[1] >= HIGH;
   if (isOut || snake.some(([x, y]) => x === head[0] && y === head[1])) {
     over = true;
@@ -38,7 +48,10 @@ const move = (best) => {
 };
 
 export default widget({
+  id: "snake",
   title: "Snake",
+  description: "A small game for the arrow keys",
+  version: "1.0",
   size: "wide",
   needs: { now: clock({ every: 1 / 60 }), best: storage(number, 0) },
   view: ({ now, best }) => {

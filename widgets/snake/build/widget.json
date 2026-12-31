@@ -2,6 +2,7 @@
   "format": 1,
   "id": "snake",
   "title": "Snake",
+  "description": "A small game for the arrow keys",
   "version": "1.0",
   "size": "wide",
   "needs": {
@@ -14,5 +15,9 @@
       "shape": "number",
       "default": 0
     }
+  },
+  "compiler": "1.0",
+  "files": {
+    "widget.js": "87cc534ff26293cdf39328ec6b5736abdd7d88136e155cf03739091629f0fd17"
   }
 }
