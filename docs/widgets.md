@@ -7,9 +7,9 @@ This needs Driftglass 0.7.0 or newer. Why it works this way is in [the design](w
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 22 or newer, and the **Widget toolkit** extension. It isn't in the catalog yet:
-until then, copy [its folder](../extensions/widget-toolkit) to `%APPDATA%\Driftglass\extensions` and turn it on. Type `widget` in the Start
-menu, a space and a name, and choose **New widget called …**. The first time, it asks to download TypeScript.
+You need [Node.js](https://nodejs.org) 22 or newer, and the **Widget toolkit** extension: open **Driftglass
+settings**, choose **Extensions**, then **Browse catalog**. Type `widget` in the Start menu, a space and a name,
+and choose **New widget called …**. The first time, it asks to download TypeScript.
 
 That makes a folder in `Documents\Driftglass widgets`, opens it, and shows the widget. Change `widget.ts` in
 any editor, and the widget changes when you save. If there's a mistake, the window of the toolkit says where. To
