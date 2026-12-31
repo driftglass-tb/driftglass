@@ -78,6 +78,23 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
     elements(&body, "body")
 }
 
+/// What the script of a widget wants to show. Nothing is filled in, other than dates.
+pub fn from_view(view: &Value) -> Result<Vec<Element>, String> {
+    fn count(value: &Value) -> usize {
+        match value {
+            Value::List(items) => items.len() + items.iter().map(count).sum::<usize>(),
+            Value::Object(fields) => {
+                fields.iter().filter(|(name, _)| name != "values").map(|(_, value)| count(value)).sum()
+            }
+            _ => 0,
+        }
+    }
+    if count(view.get("view")) > MOST_ITEMS {
+        return Err("This widget has too much in it.".into());
+    }
+    elements(view, "view")
+}
+
 /// Finds mistakes in any `${...}`, also where there's no data for it yet.
 pub fn check(value: &Value) -> Result<(), String> {
     match value {

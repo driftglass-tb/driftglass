@@ -79,6 +79,8 @@ fn main() {
                 show_error(&error.to_string());
             }
         }
+        // The script of a widget, which `--card` starts in a sandbox.
+        ["--script"] => cards::script::worker::run(),
         // A new version, started by the one that it replaces.
         [update::REPLACE] => {
             if update::close_running() {

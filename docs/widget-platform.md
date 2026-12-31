@@ -1,6 +1,6 @@
 # Widget platform: the plan
 
-**None of this exists yet.** It's the plan for widgets that people write as code, and that get exactly
+**This is being built**, and [the steps](#order) say how far it is. It's the plan for widgets that people write as code, and that get exactly
 what they say they need. What works today is in [Native cards](cards.md) and
 [Writing extensions](extensions.md).
 
@@ -191,7 +191,7 @@ it's never read as an extension, which could run programs. In the settings they'
   from which it can't be exported. There's no developer mode, because a scam could tell people to turn it on.
 - **Signed** means: our compiler built this from that public source, and nobody changed it. It doesn't mean
   that anyone looked at it.
-- **In the catalog** means that someone did, for exactly this `widget.json`, by its SHA-256. Another build
+- **In the catalog** means that an admin of Driftglass did, for exactly this `widget.json`, by its SHA-256. Another build
   of the same widget, also a newer one, is just signed until it's in there too.
 
 For one that isn't in the catalog:
@@ -227,14 +227,20 @@ This protects against widgets. It can't protect against other programs that alre
 The key can't be in the toolkit, because anyone could take it out and sign what they like. So builds
 that others can run are made in public, by a workflow on GitHub in a repository of its own:
 
-1. A developer asks for a build of a commit in their public repository.
-2. The workflow checks that whoever asked can write to that repository. The publisher is the owner of the
-   repository. An `id` belongs to the first repository of that owner that used it.
+1. A developer opens an issue there, with their public repository and a commit. **Publish** in the toolkit
+   fills it in. That starts the workflow, without anyone having to approve it.
+2. The workflow checks that it's theirs: whoever opened the issue owns the repository, or is in the list
+   of publishers in a file in it. The publisher is the owner of the repository. An `id` belongs to the
+   first repository of that owner that used it.
 3. One job compiles exactly that commit, with a fixed version of the compiler. It never runs the widget's
    code, and it can't reach the key.
 4. Another job is the only one with the key. It takes the result of that same run, fills in the publisher,
    repository and commit from step 2, calculates every SHA-256 itself, checks the `needs`, and signs.
-5. The package and a line in a public log are published. Anyone can build it again and compare.
+5. The package is published, and the workflow answers with a link to it, or with what's wrong. Anyone can
+   build it again and compare.
+
+The key is a secret of that repository, only for that job. A fork doesn't get it. The signature says that
+the compiler is happy: the widget keeps to the standard, and says everything that it needs.
 
 Driftglass has the public keys, more than one, so that a key can be replaced. These signatures are only for
 Driftglass. They aren't the certificates that Windows checks for programs.
@@ -246,13 +252,15 @@ An extension from the catalog, with full access like any extension that runs pro
 - **New widget** makes one that works.
 - **Try it** opens it in a real window, and again on every save. Mistakes point to the line.
 - **Build** makes the package, signed for this PC.
+- **Publish** asks for a build that others can run.
 
 The TypeScript compiler is much larger than the 1 MB per file that the catalog allows. So the toolkit
 downloads a fixed version with a checksum when it's first used, after asking.
 
 ## Extensions that exist today
 
-They keep working, with cards, programs and HTML widgets. They're all labelled **Full access to your PC**.
+They keep working, with cards, programs and HTML widgets, and can stay in the catalog. They're all labelled
+**Full access to your PC**.
 An extension is either that or a strict widget, never both.
 
 Strict widgets go in a list of their own in `catalog.json`, called `widgets`, with the SHA-256 of their
@@ -274,7 +282,7 @@ WebAssembly first, and then at DLLs. DLLs made by other compilers are never load
 
 Each step works by itself, and ends with something to try.
 
-1. **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
+1. ✅ **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
    the view. Only in debug builds. *Done when* the usage widget works without Node.js, and a hostile script
    can't open a file that isn't open to every app, reach the web, start a program or hang Driftglass.
 2. **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
@@ -285,13 +293,12 @@ Each step works by itself, and ends with something to try.
    catalog receipt and a wrong key.
 5. **The catalog,** blocking and the label for full access. Only then is it for everyone.
 
-To find out first, in step 1: whether Windows starts our exe in an AppContainer from the folder that it's
-installed in, or needs its permissions changed; how much memory the second process takes; and whether
-that's fine for ten widgets.
+What step 1 showed: Windows starts our exe in an AppContainer from a folder of the user, without changing
+its permissions. The process of a script takes 2 to 3 MB, next to 8 MB for the window. The engine makes the
+exe 1 MB larger.
 
-## Still to decide
+To try it, in a debug build:
 
-- Who else can approve widgets for the catalog, and how long that may take.
-- Where the signing key lives: a secret of the repository, or a service that never gives it out. The
-  second is safer, and may cost money.
-- Whether extensions with full access can stay in the catalog once most widgets are strict.
+```powershell
+cargo run -- --card "script:$PWD\widgets\usage"
+```

@@ -1,5 +1,6 @@
 //! JSON, as data that cards can work with.
 
+use crate::panel::quote;
 use windows::Data::Json::{IJsonValue, JsonArray, JsonObject, JsonValue, JsonValueType};
 use windows::Win32::Foundation::E_FAIL;
 use windows::core::{HSTRING, Interface, Result};
@@ -72,6 +73,39 @@ impl Value {
     /// As in Adaptive Expressions, where 0 and empty text count as true.
     pub fn is_true(&self) -> bool {
         !matches!(self, Self::Null | Self::Bool(false))
+    }
+
+    pub fn json(&self) -> String {
+        let mut json = String::new();
+        self.write(&mut json);
+        json
+    }
+
+    fn write(&self, json: &mut String) {
+        match self {
+            Self::Null => *json += "null",
+            Self::Number(value) if !value.is_finite() => *json += "null",
+            Self::Bool(_) | Self::Number(_) => *json += &self.show(),
+            Self::Text(text) => *json += &quote(text),
+            Self::List(items) => {
+                *json += "[";
+                for (index, item) in items.iter().enumerate() {
+                    *json += if index > 0 { "," } else { "" };
+                    item.write(json);
+                }
+                *json += "]";
+            }
+            Self::Object(fields) => {
+                *json += "{";
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    *json += if index > 0 { "," } else { "" };
+                    *json += &quote(name);
+                    *json += ":";
+                    value.write(json);
+                }
+                *json += "}";
+            }
+        }
     }
 
     /// As part of a text.

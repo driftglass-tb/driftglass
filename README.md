@@ -305,7 +305,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
-| `src/cards/` | Native widgets, as [Adaptive Cards](docs/cards.md) |
+| `src/cards/` | Native widgets, as [Adaptive Cards](docs/cards.md) or [with a script](docs/widget-platform.md) |
 | `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |
 | `src/status.rs` | Badges on apps, and windows that want attention |
