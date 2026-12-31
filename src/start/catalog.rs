@@ -272,11 +272,17 @@ mod tests {
                 let (title, keyword) = (quote(&command.title), quote(&command.keyword));
                 format!("        {{ \"title\": {title}, \"keyword\": {keyword} }}")
             });
+            // Left out if there are none, so that the others stay as they were.
+            let widgets = extension.widgets.iter().map(|widget| format!("        {{ \"title\": {} }}", quote(&widget.title)));
+            let mut widgets = widgets.collect::<Vec<_>>().join(",\n");
+            if !widgets.is_empty() {
+                widgets = format!("\n      \"widgets\": [\n{widgets}\n      ],");
+            }
             items.push(format!(
                 "    {{\n      \"id\": {},\n      \"repo\": {},\n      \"commit\": {},\n      \"folder\": {},\n      \
                  \"name\": {},\n      \"description\": {},\n      \
                  \"version\": {},\n      \"author\": {},\n      \"runsPrograms\": {},\n      \
-                 \"commands\": [\n{}\n      ],\n      \"files\": [\n{}\n      ]\n    }}",
+                 \"commands\": [\n{}\n      ],{widgets}\n      \"files\": [\n{}\n      ]\n    }}",
                 quote(id),
                 quote(&source.repo),
                 quote(&source.commit),

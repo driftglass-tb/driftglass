@@ -2,6 +2,7 @@
 
 use super::value::Value;
 use crate::http;
+use crate::start::extensions;
 use crate::widgets::{self, Widgets};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ pub struct Source {
 enum From {
     System(Box<System>),
     Web(String),
+    /// The ids of an extension and of one of its providers.
+    Provider(String, String),
 }
 
 struct System {
@@ -28,7 +31,8 @@ struct System {
     memory: VecDeque<f32>,
 }
 
-pub fn read(card: &Value) -> Result<Vec<Source>, String> {
+/// `extension` is the id of the one that the card is from.
+pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String> {
     let Value::Object(sources) = card.get("driftglass").get("sources") else { return Ok(Vec::new()) };
     let read = |(name, source): &(String, Value)| {
         let (from, fastest) = match source.get("type").text() {
@@ -37,6 +41,12 @@ pub fn read(card: &Value) -> Result<Vec<Source>, String> {
                 (From::System(Box::new(System { widgets, cpu, memory })), 1.0)
             }
             "http" => (From::Web(source.get("url").text().to_string()), 5.0),
+            "provider" => {
+                let provider = source.get("id").text();
+                let extension = extension.ok_or("Only the widgets of extensions can use a provider.")?;
+                extensions::provider(extension, provider)?;
+                (From::Provider(extension.into(), provider.into()), 5.0)
+            }
             other => return Err(format!("There’s no “{other}” data for “{name}”.")),
         };
         // At most a day, which also keeps it within what a `Duration` can be.
@@ -61,7 +71,15 @@ impl Source {
             From::Web(url) => {
                 self.due = None;
                 let url = url.clone();
-                std::thread::spawn(move || send(get(&url)));
+                std::thread::spawn(move || send(data(http::get_data(&url).map_err(|error| error.message()))));
+                None
+            }
+            From::Provider(extension, provider) => {
+                self.due = None;
+                let (extension, provider) = (extension.clone(), provider.clone());
+                // Looked up again each time, because it may have been turned off or updated.
+                let get = move || extensions::provider(&extension, &provider)?.data();
+                std::thread::spawn(move || send(data(get())));
                 None
             }
         }
@@ -72,8 +90,7 @@ impl Source {
     }
 }
 
-fn get(url: &str) -> Value {
-    let reply = http::get_data(url).map_err(|error| error.message());
+fn data(reply: Result<String, String>) -> Value {
     let data = reply.and_then(|json| Value::parse(&json).ok_or("The reply isn’t JSON.".into()));
     data.unwrap_or_else(|error| Value::object([("error", Value::Text(error))]))
 }

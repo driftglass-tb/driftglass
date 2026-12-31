@@ -1,6 +1,6 @@
 # Writing extensions
 
-An extension adds commands to the Start menu. It's a folder with an `extension.json`, and
+An extension adds commands to the Start menu, widgets, or both. It's a folder with an `extension.json`, and
 any scripts or programs it needs. There's nothing to compile or install.
 
 **To start one**, open **Driftglass settings**, choose **Extensions**, type a name and press
@@ -91,6 +91,30 @@ They're off until someone turns them on, also after an update, so use one for an
 isn't expected from the description. In `detail`, say what it sends and where. Programs get
 the ids of those that are on in the environment variable `DRIFTGLASS_SETTINGS`, with spaces
 between them.
+
+## Widgets
+
+A widget is a [card](cards.md): a file that describes what to show. Those of extensions that are
+turned on are in **Add widget**, in the widgets panel, and open in a window of their own.
+
+```json
+{
+  "widgets": [{ "id": "build", "title": "Last build", "detail": "Of my project", "card": "build.json" }],
+  "providers": [{ "id": "status", "run": "status.ps1" }]
+}
+```
+
+`card` is a file in the extension's folder. `detail` is optional.
+
+A card can get its data from a **provider**: a program that prints JSON as UTF-8 and stops, within
+10 seconds. `run` and `arguments` are as for commands. The card asks for it by its `id`:
+
+```json
+"driftglass": { "sources": { "build": { "type": "provider", "id": "status", "every": 60 } } }
+```
+
+It only runs while the widget is open, and `${build.state}` is then the `state` that it printed. If
+it fails, `${build.error}` says why.
 
 ## Results from a program
 

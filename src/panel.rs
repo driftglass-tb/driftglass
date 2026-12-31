@@ -12,8 +12,9 @@ use crate::render::DOCK_RADIUS;
 use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
 use crate::bar::press_keys;
-use crate::start::{catalog, extensions};
-use crate::{AnyResult, app_windows, autostart, bar, http, quick, timer, update, weather};
+use crate::start::extensions::{self, Extension};
+use crate::start::catalog;
+use crate::{AnyResult, app_windows, autostart, bar, cards, http, quick, timer, update, weather};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
@@ -580,6 +581,8 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             let url = text("url");
             return in_background(hwnd, id, move || http::get_url(&url).map_err(|e| e.message()));
         }
+        "extensionWidgets" => Ok(extension_widgets()),
+        "openCard" => cards::open(&text("card")).map(|()| "null".into()),
         "openSettings" => {
             open_settings(); // which takes the focus, and so closes this
             done()
@@ -771,7 +774,7 @@ fn list_extensions() -> String {
         });
         format!(
             "{{\"id\":{},\"name\":{},\"description\":{},\"version\":{},\"author\":{},\"enabled\":{},\
-             \"runsPrograms\":{},\"commands\":{},\"settings\":{},\"errors\":{}}}",
+             \"runsPrograms\":{},\"commands\":{},\"widgets\":{},\"settings\":{},\"errors\":{}}}",
             quote(&extension.id),
             quote(&extension.name),
             quote(&extension.description),
@@ -780,11 +783,31 @@ fn list_extensions() -> String {
             extension.enabled,
             extension.runs_programs(),
             list(commands.collect()),
+            list(extension.widgets.iter().map(|widget| format!("{{\"title\":{}}}", quote(&widget.title))).collect()),
             list(settings.collect()),
             list(extension.errors.iter().map(|error| quote(error)).collect()),
         )
     });
     list(extensions.collect())
+}
+
+/// Those of the extensions that are turned on, for the widgets panel.
+fn extension_widgets() -> String {
+    let extensions = extensions::all().into_iter().filter(|extension| extension.enabled);
+    let widgets = extensions.flat_map(|extension| {
+        let Extension { id, name, widgets, .. } = extension;
+        widgets.into_iter().map(move |widget| {
+            let detail = if widget.detail.is_empty() { &name } else { &widget.detail };
+            let card = format!("{}{id}/{}", cards::EXTENSION, widget.id);
+            format!(
+                "{{\"card\":{},\"title\":{},\"detail\":{}}}",
+                quote(&card),
+                quote(&widget.title),
+                quote(detail),
+            )
+        })
+    });
+    format!("[{}]", widgets.collect::<Vec<_>>().join(","))
 }
 
 fn stats() -> String {

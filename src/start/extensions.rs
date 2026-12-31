@@ -2,6 +2,7 @@
 //!
 //! A command opens something, runs a program or copies text. It can have a keyword, for
 //! passing on what's typed after it, and its program can answer with results of its own.
+//! It can also have widgets, which are cards, and programs that get the data for them.
 //! They're off until they're turned on in the settings, because they can run programs.
 //! See `docs/extensions.md`.
 
@@ -40,6 +41,8 @@ pub struct Extension {
     pub commands: Vec<Command>,
     /// Extra features, which are off until they're turned on.
     pub settings: Vec<Setting>,
+    pub widgets: Vec<Widget>,
+    providers: Vec<Provider>,
     /// What's wrong with its file, for whoever is writing it.
     pub errors: Vec<String>,
 }
@@ -50,6 +53,22 @@ pub struct Setting {
     pub title: String,
     pub detail: String,
     pub on: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Widget {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    /// The file of its card.
+    pub card: PathBuf,
+}
+
+/// A program that prints data for the widgets, as JSON.
+#[derive(Debug, PartialEq)]
+struct Provider {
+    id: String,
+    does: Does,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +121,29 @@ pub fn all() -> Vec<Extension> {
 /// The commands of those that are turned on.
 pub fn commands() -> Vec<Command> {
     all().into_iter().filter(|extension| extension.enabled).flat_map(Extension::active).collect()
+}
+
+/// The card of a widget, by the id of its extension and its own.
+pub fn card(extension: &str, widget: &str) -> Result<PathBuf, String> {
+    let widgets = turned_on(extension)?.widgets;
+    let widget = widgets.into_iter().find(|other| other.id == widget);
+    widget.map(|widget| widget.card).ok_or("That widget is gone.".into())
+}
+
+/// The program of a provider, ready to start.
+pub fn provider(extension: &str, provider: &str) -> Result<Launch, String> {
+    let folder = folder().unwrap_or_default().join(extension);
+    let providers = turned_on(extension)?.providers;
+    let found = providers.iter().find(|other| other.id == provider);
+    match found.map(|provider| provider.does.action(&folder, Some(""))) {
+        Some(Action::Launch(launch)) => Ok(launch),
+        _ => Err(format!("The extension has no provider called “{provider}”.")),
+    }
+}
+
+fn turned_on(id: &str) -> Result<Extension, String> {
+    let extension = all().into_iter().find(|extension| extension.id == id && extension.enabled);
+    extension.ok_or(format!("The extension “{id}” isn’t there, or it’s turned off."))
 }
 
 pub fn all_in(folder: &Path) -> Vec<Extension> {
@@ -237,6 +279,45 @@ fn text(json: &JsonObject, name: &str) -> String {
     json.GetNamedString(&HSTRING::from(name)).map(|text| text.to_string()).unwrap_or_default()
 }
 
+/// The things in the list called `name`, each with an id of its own.
+fn read_list<T>(
+    json: &JsonObject,
+    (name, what): (&str, &str),
+    errors: &mut Vec<String>,
+    parse: impl Fn(String, &JsonObject) -> Result<T, String>,
+) -> Vec<T> {
+    let mut ids = Vec::new();
+    let mut read = Vec::new();
+    for (index, item) in objects(&json.GetNamedArray(&HSTRING::from(name)).ok()).enumerate() {
+        let parsed = item.ok_or("isn't an object".to_string()).and_then(|json| {
+            let id = text(&json, "id");
+            let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+            if id.is_empty() || !id.chars().all(is_fine) {
+                return Err("needs an id of small letters, digits and hyphens".into());
+            }
+            if ids.contains(&id) {
+                return Err("has the id of another one".into());
+            }
+            let parsed = parse(id.clone(), &json)?;
+            ids.push(id);
+            Ok(parsed)
+        });
+        match parsed {
+            Ok(item) => read.push(item),
+            Err(error) => errors.push(format!("{what} {} {error}.", index + 1)),
+        }
+    }
+    read
+}
+
+fn title(json: &JsonObject) -> Result<String, String> {
+    let title = text(json, "title");
+    if title.trim().is_empty() || title.contains(char::is_control) {
+        return Err("needs a title of one line".into());
+    }
+    Ok(title)
+}
+
 fn flag(json: &JsonObject, name: &str) -> bool {
     json.GetNamedBoolean(&HSTRING::from(name)).unwrap_or(false)
 }
@@ -258,17 +339,23 @@ impl Extension {
         extension.author = text(&json, "author");
         let icon = icon(&text(&json, "icon"), folder).unwrap_or(Icon::Glyph(PUZZLE));
 
-        let settings = json.GetNamedArray(&HSTRING::from("settings")).ok();
-        for (index, setting) in objects(&settings).enumerate() {
-            let setting = setting.ok_or("isn't an object".to_string());
-            match setting.and_then(|json| Setting::parse(&json)) {
-                Ok(setting) if extension.settings.iter().any(|other| other.id == setting.id) => {
-                    extension.errors.push(format!("Setting {} has the id of another one.", index + 1));
-                }
-                Ok(setting) => extension.settings.push(setting),
-                Err(error) => extension.errors.push(format!("Setting {} {error}.", index + 1)),
+        let errors = &mut extension.errors;
+        extension.settings = read_list(&json, ("settings", "Setting"), errors, |id, json| {
+            Ok(Setting { id, title: title(json)?, detail: text(json, "detail"), on: false })
+        });
+        extension.widgets = read_list(&json, ("widgets", "Widget"), errors, |id, json| {
+            let card = folder.join(text(json, "card"));
+            if !card.is_file() {
+                return Err("needs a card, which is a file in the folder".into());
             }
-        }
+            Ok(Widget { id, title: title(json)?, detail: text(json, "detail"), card })
+        });
+        extension.providers = read_list(&json, ("providers", "Provider"), errors, |id, json| {
+            match Does::parse(json)? {
+                Some(does @ Does::Run { .. }) => Ok(Provider { id, does }),
+                _ => Err("needs a program to run".into()),
+            }
+        });
 
         let commands = json.GetNamedArray(&HSTRING::from("commands")).ok();
         for (index, command) in objects(&commands).enumerate() {
@@ -286,8 +373,8 @@ impl Extension {
                 Err(error) => extension.errors.push(format!("Command {} {error}.", index + 1)),
             }
         }
-        if extension.commands.is_empty() && extension.errors.is_empty() {
-            extension.errors.push("It has no commands yet.".into());
+        if extension.commands.is_empty() && extension.widgets.is_empty() && extension.errors.is_empty() {
+            extension.errors.push("It has no commands or widgets yet.".into());
         }
         extension
     }
@@ -296,13 +383,14 @@ impl Extension {
         self.settings.iter().any(|setting| setting.id == id)
     }
 
-    /// Tells the programs of its commands which settings are on.
+    /// Tells its programs which settings are on.
     fn pass_settings(&mut self) {
         let on: Vec<&str> =
             self.settings.iter().filter(|setting| setting.on).map(|setting| setting.id.as_str()).collect();
         let on = on.join(" ");
-        for command in &mut self.commands {
-            if let Does::Run { settings, .. } = &mut command.does {
+        let commands = self.commands.iter_mut().map(|command| &mut command.does);
+        for does in commands.chain(self.providers.iter_mut().map(|provider| &mut provider.does)) {
+            if let Does::Run { settings, .. } = does {
                 settings.clone_from(&on);
             }
         }
@@ -317,7 +405,8 @@ impl Extension {
 
     /// Whether it starts programs, rather than only opening or copying things.
     pub fn runs_programs(&self) -> bool {
-        self.commands.iter().any(|command| matches!(command.does, Does::Run { .. }))
+        let is_program = |command: &Command| matches!(command.does, Does::Run { .. });
+        !self.providers.is_empty() || self.commands.iter().any(is_program)
     }
 }
 
@@ -327,26 +416,9 @@ fn objects(array: &Option<JsonArray>) -> impl Iterator<Item = Option<JsonObject>
     (0..size).map(move |index| array.as_ref()?.GetObjectAt(index).ok())
 }
 
-impl Setting {
-    fn parse(json: &JsonObject) -> Result<Self, String> {
-        let (id, title) = (text(json, "id"), text(json, "title"));
-        let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-        if id.is_empty() || !id.chars().all(is_fine) {
-            return Err("needs an id of small letters, digits and hyphens".into());
-        }
-        if title.trim().is_empty() || title.contains(char::is_control) {
-            return Err("needs a title of one line".into());
-        }
-        Ok(Self { id, title, detail: text(json, "detail"), on: false })
-    }
-}
-
 impl Command {
     fn parse(json: &JsonObject, folder: &Path, detail: &str, usual: &Icon) -> Result<Self, String> {
-        let title = text(json, "title");
-        if title.trim().is_empty() || title.contains(char::is_control) {
-            return Err("needs a title of one line".into());
-        }
+        let title = title(json)?;
         let keyword = text(json, "keyword");
         if keyword.contains(char::is_whitespace) {
             return Err("has a space in its keyword".into());
@@ -566,6 +638,11 @@ impl Launch {
         process.spawn().map(drop).map_err(|error| format!("Could not run {}: {error}", self.program))
     }
 
+    /// What it prints.
+    pub fn data(&self) -> Result<String, String> {
+        self.output(|| true).map(Option::unwrap_or_default)
+    }
+
     /// Asks it for results. Stops when they're no longer wanted, and is empty then.
     pub fn results(&self, is_wanted: impl Fn() -> bool) -> Vec<Entry> {
         if is_wanted() {
@@ -769,12 +846,31 @@ mod tests {
 
     #[test]
     fn says_what_is_wrong_with_settings() {
-        let json = r#"{"settings":[{"id":"A b","title":"x"},{"id":"a"},{"id":"b","title":"x"},{"id":"b","title":"y"}],
+        let json = r#"{"settings":[{"id":"A b","title":"x"},{"id":"a"},{"id":"b"},{"id":"b","title":"x"},{"id":"b","title":"y"}],
             "commands":[{"title":"x","copy":"x","when":"c"},{"title":"y","copy":"y","when":"b"}]}"#;
         let extension = Extension::parse("x", Path::new(""), json);
-        assert_eq!(extension.errors.len(), 4, "{:?}", extension.errors);
-        assert_eq!(extension.errors[3], "Command 1 needs a setting called c.");
+        assert_eq!(extension.errors.len(), 5, "{:?}", extension.errors);
+        assert_eq!(extension.errors[4], "Command 1 needs a setting called c.");
         assert_eq!((extension.commands.len(), extension.settings.len()), (1, 1));
+    }
+
+    #[test]
+    fn has_widgets_with_data() {
+        let folder = Folder::new("widgets");
+        std::fs::write(folder.0.join("a.json"), "{}").unwrap();
+        std::fs::write(folder.0.join("a.ps1"), "\"{`\"on`\":`\"$env:DRIFTGLASS_SETTINGS`\"}\"").unwrap();
+        let json = r#"{"settings":[{"id":"web","title":"Web"}],
+            "widgets":[{"id":"a","title":"A","card":"a.json"},{"id":"b","title":"B","card":"b.json"},
+                       {"id":"a","title":"C","card":"a.json"},{"id":"d","card":"a.json"}],
+            "providers":[{"id":"a","run":"a.ps1"},{"id":"b","open":"a.ps1"}]}"#;
+        let mut extension = Extension::parse("x", &folder.0, json);
+        assert_eq!(extension.errors.len(), 4, "{:?}", extension.errors);
+        assert_eq!(extension.widgets.len(), 1);
+        assert!(extension.runs_programs());
+        extension.settings[0].on = true;
+        extension.pass_settings();
+        let Action::Launch(launch) = extension.providers[0].does.action(&folder.0, Some("")) else { panic!() };
+        assert_eq!(launch.data().unwrap().trim(), r#"{"on":"web"}"#);
     }
 
     #[test]

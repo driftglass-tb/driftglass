@@ -189,7 +189,7 @@ function extensions() {
   const list = h('div', { class: 'col', style: 'gap:5px' });
   const folder = id => call('openExtension', { extension: id }).catch(fail);
   const about = x => [x.description, x.commands.map(c => c.keyword ? `${c.keyword} – ${c.title.replace('{query}', '…')}` : c.title).join(' · '),
-    x.runsPrograms && 'Runs programs on this PC'].filter(Boolean);
+    x.widgets?.length && 'Widgets: ' + x.widgets.map(w => w.title).join(' · '), x.runsPrograms && 'Runs programs on this PC'].filter(Boolean);
   const lines = x => about(x).map(line => h('div', { class: 'note' }, line));
   const name = x => [x.name, h('span', { class: 'note' }, '  ', [x.version, x.author && `by ${x.author}`].filter(Boolean).join(' '))];
 
@@ -244,7 +244,7 @@ function extensions() {
   } }, 'Browse catalog');
 
   return [
-    h('div', { class: 'note', style: 'margin:-4px 0 6px' }, 'Extensions add commands to the start menu. Only turn on those you trust.'), list,
+    h('div', { class: 'note', style: 'margin:-4px 0 6px' }, 'Extensions add commands to the start menu, and widgets. Only turn on those you trust.'), list,
     h('h3', {}, 'Get more'),
     row('Catalog', 'Approved extensions, each from its own home on GitHub', catalog, 'install download plugins'), shelf,
     nameRow('Make your own', 'Starts with a working example', 'Name', 'Create', name => call('newExtension', { name }).then(redraw)),

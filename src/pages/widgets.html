@@ -64,7 +64,7 @@
   .round.go { width: 32px !important; font-weight: 400 !important; } .dots { display: flex; gap: 6px; } .dots i { width: 7px; height: 7px; border-radius: 50%; background: #ffffff30; } .dots i.on { background: var(--c); }
   canvas { width: 100%; flex: 1; min-height: 0; border-radius: 6px; background: #00000033; }
   .link { text-align: left; background: var(--soft); flex: none; }
-  .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .option { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
   .option > .icon { font-size: 22px; } label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
   label.field > * { color: var(--text); font-size: 13px; }
@@ -781,9 +781,14 @@ function showGallery() {
     return button;
   };
   const file = h('input', { type: 'file', accept: '.json', hidden: true, onchange: () => file.files[0]?.text().then(importWidget) });
+  // These are native cards, which open in a window of their own.
+  const extensions = h('div', { class: 'col', style: 'gap:12px' });
+  call('extensionWidgets').then(widgets => widgets.length && extensions.replaceChildren(h('b', {}, 'From extensions'), h('div', { class: 'gallery' },
+    widgets.map(w => option('🧩', w.title, w.detail, h('button', { class: 'main', onclick: () => call('openCard', { card: w.card }).then(() => call('close'), e => toast(e.message)) }, 'Open'))))));
   openDialog('Add a widget', h('div', { class: 'col scroll', style: 'gap:12px' },
     h('b', {}, 'Ready-made'),
     h('div', { class: 'gallery' }, Object.entries(TYPES).map(([id, t]) => option(t.icon, t.name, t.about, h('button', { class: 'main', onclick: () => add(id, t.size) }, 'Add')))),
+    extensions,
     h('b', {}, 'Your own'),
     h('div', { class: 'row' }, h('button', { onclick: () => editForm() }, 'Make one with a form'), h('button', { onclick: () => editCode() }, 'Write one in code'),
       h('button', { onclick: () => file.click() }, 'Import a file…'), file),

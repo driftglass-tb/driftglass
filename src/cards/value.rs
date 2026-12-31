@@ -1,7 +1,10 @@
 //! JSON, as data that cards can work with.
 
 use windows::Data::Json::{IJsonValue, JsonArray, JsonObject, JsonValue, JsonValueType};
+use windows::Win32::Foundation::E_FAIL;
 use windows::core::{HSTRING, Interface, Result};
+
+const DEEPEST: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -15,25 +18,29 @@ pub enum Value {
 }
 
 impl Value {
+    /// Not if it's nested so deeply that going through it could take too much memory.
     pub fn parse(json: &str) -> Option<Self> {
         // Some editors put a mark at the start of the file.
         let json = HSTRING::from(json.trim_start_matches('\u{FEFF}'));
-        JsonValue::Parse(&json).and_then(|value| Self::read(&value.cast()?)).ok()
+        JsonValue::Parse(&json).and_then(|value| Self::read(&value.cast()?, 0)).ok()
     }
 
-    fn read(value: &IJsonValue) -> Result<Self> {
+    fn read(value: &IJsonValue, depth: usize) -> Result<Self> {
+        if depth > DEEPEST {
+            return Err(E_FAIL.into());
+        }
         Ok(match value.ValueType()? {
             JsonValueType::Boolean => Self::Bool(value.GetBoolean()?),
             JsonValueType::Number => Self::Number(value.GetNumber()?),
             JsonValueType::String => Self::Text(value.GetString()?.to_string()),
             JsonValueType::Array => {
                 let list: JsonArray = value.GetArray()?;
-                Self::List(list.into_iter().map(|item| Self::read(&item)).collect::<Result<_>>()?)
+                Self::List(list.into_iter().map(|item| Self::read(&item, depth + 1)).collect::<Result<_>>()?)
             }
             JsonValueType::Object => {
                 let object: JsonObject = value.GetObject()?;
                 let read = |pair: windows_collections::IKeyValuePair<HSTRING, IJsonValue>| {
-                    Ok((pair.Key()?.to_string(), Self::read(&pair.Value()?)?))
+                    Ok((pair.Key()?.to_string(), Self::read(&pair.Value()?, depth + 1)?))
                 };
                 Self::Object(object.into_iter().map(read).collect::<Result<_>>()?)
             }
@@ -84,8 +91,16 @@ mod tests {
 
     #[test]
     fn half_a_file_is_not_json() {
-        let json = include_str!("usage.json");
+        let json = include_str!("system.json");
         assert!(Value::parse(&format!("\u{FEFF}{json}")).is_some());
         assert_eq!(Value::parse(&json[..700]), None);
+    }
+
+    #[test]
+    fn is_not_too_deep() {
+        let nested = |depth| Value::parse(&("[".repeat(depth) + &"]".repeat(depth)));
+        assert!(nested(DEEPEST).is_some());
+        assert_eq!(nested(DEEPEST + 2), None);
+        assert_eq!(nested(100_000), None);
     }
 }
