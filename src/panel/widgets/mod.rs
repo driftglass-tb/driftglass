@@ -202,7 +202,8 @@ impl Panel {
     }
 
     fn enter(&mut self, is_forecast: bool, ui: &mut Ui<Message>) {
-        (self.is_forecast, self.is_arranging, self.lifted) = (is_forecast, false, None);
+        self.put_back();
+        (self.is_forecast, self.is_arranging) = (is_forecast, false);
         ui.scroll_to("page", 0.0);
         self.start(ui);
     }
@@ -290,15 +291,22 @@ fn get_value(address: &str, path: &str) -> Result<(String, String), String> {
 
 fn value_at(json: &Value, path: &str) -> Result<String, String> {
     let parts = path.split(['.', '[', ']']).filter(|part| !part.is_empty());
-    let found = parts.fold(json.clone(), |value, part| match &value {
-        // How many there are.
-        Value::List(items) if part == "length" => Value::Number(items.len() as f64),
-        Value::List(items) => part.parse::<usize>().ok().and_then(|index| items.get(index)).cloned().unwrap_or(Value::Null),
-        value => value.get(part).clone(),
+    let mut count = None;
+    let found = parts.fold(json, |value, part| match value {
+        Value::List(items) => {
+            count = (part == "length").then_some(items.len());
+            part.parse::<usize>().ok().and_then(|index| items.get(index)).unwrap_or(&Value::Null)
+        }
+        value => {
+            count = None;
+            value.get(part)
+        }
     });
+    let count = count.map(|count| Value::Number(count as f64));
+    let found = count.as_ref().unwrap_or(found);
     match found {
         Value::Null | Value::List(_) | Value::Object(_) => Err("There’s no single value at that place.".into()),
-        Value::Number(number) => Ok(number_text(number, &separator(LOCALE_STHOUSAND), &separator(LOCALE_SDECIMAL))),
+        Value::Number(number) => Ok(number_text(*number, &separator(LOCALE_STHOUSAND), &separator(LOCALE_SDECIMAL))),
         value => Ok(value.show()),
     }
 }
@@ -833,7 +841,7 @@ mod tests {
         assert_eq!(value_at(&json, "items.length").unwrap(), "1");
         assert_eq!(value_at(&json, "ok").unwrap(), "true");
         assert!(value_at(&json, "prices.gbp").unwrap().contains("345"));
-        for wrong in ["items", "items[1].name", "none", "a.b", ""] {
+        for wrong in ["items", "items[1].name", "items.length.x", "none", "a.b", ""] {
             assert!(value_at(&json, wrong).is_err(), "{wrong}");
         }
     }
@@ -1002,6 +1010,17 @@ mod tests {
         // Escape puts it back.
         let now = order(&host);
         assert_ne!(now, before);
+        // Going to the forecast does too.
+        host.hold(cover(&host, "To-do"));
+        let far = cover(&host, "System");
+        host.move_to(far);
+        host.move_to(far);
+        assert_ne!(order(&host), now);
+        host.tell(Message::Show(1));
+        assert_eq!(order(&host), now);
+        host.release(far);
+        host.tell(Message::Show(0));
+        host.click_on("Arrange");
         // Closing it, or saving, while it's held does too.
         host.hold(cover(&host, "To-do"));
         let far = cover(&host, "System");

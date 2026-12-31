@@ -723,9 +723,6 @@ impl<A: App> Host<A> {
         {
             editor.select_all();
         }
-        if self.raised > 0 && index.is_some() {
-            self.rise(); // the keyboard may be over this one too
-        }
         if let Some(message) = done {
             self.send(message);
         }
@@ -743,6 +740,7 @@ impl<A: App> Host<A> {
         };
         self.set_focus(Some(all[next]), true);
         self.reveal(all[next]);
+        self.rise(); // the on-screen keyboard may be over this one too
     }
 
     /// Scrolls everything that it's in, so that it can be seen.
