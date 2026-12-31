@@ -2,7 +2,7 @@
 //   node toolkit.mjs new "My widget" | try <folder> | build <folder> | setup
 
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -37,7 +37,8 @@ function build(folder) {
   if (!lstatSync(into).isDirectory()) throw new Error(`${into} leads to somewhere else.`);
   for (const [name, text] of Object.entries(files)) {
     // Replaces what's there, also if that's a link.
-    writeFileSync(join(into, `${name}.new`), text, { flag: 'w' });
+    rmSync(join(into, `${name}.new`), { force: true });
+    writeFileSync(join(into, `${name}.new`), text, { flag: 'wx' });
     renameSync(join(into, `${name}.new`), join(into, name));
   }
   console.log(`${new Date().toLocaleTimeString()} Built ${basename(folder)}`);
@@ -63,7 +64,7 @@ function create(name) {
 async function tryOut(folder) {
   if (!existsSync(join(folder, 'widget.ts'))) throw new Error('There is no widget.ts in this folder.');
   // For the editor. Not over something of the user with the same name.
-  const isOurs = path => readFileSync(path, 'utf8').startsWith('/** What a widget can import from "driftglass".');
+  const isOurs = path => readFileSync(path, 'utf8').startsWith('/** What a widget can import from "driftglass".') && !lstatSync(path).isSymbolicLink();
   const editor = join(folder, types);
   if (!existsSync(editor) || isOurs(editor)) copyFileSync(join(here, types), editor);
   let isShown = false;

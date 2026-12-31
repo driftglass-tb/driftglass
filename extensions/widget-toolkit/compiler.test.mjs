@@ -91,6 +91,7 @@ test('a widget says exactly what it needs', () => {
     [{ before: 'const options = { every: 5 };', needs: 'now: clock(options)' }, /has to be a constant/],
     [{ needs: 'data: http.get("https://example.com/{city}", number)', view: '({ data }) => show(data, (n) => text(n))' }, /isn’t one of the settings/],
     [{ before: 'const options = ({ every: 5 }); options.every = 10;', needs: 'now: clock(options)' }, /has to be a constant/],
+    [{ needs: 'now: clock(), cpu: clock()', view: '({ now, cpu: _other }) => { const a: typeof _other = 5; return text(now + a); }' }, /“cpu” isn’t used/],
     [{ needs: 'now: clock(), cpu: clock()', view: '({ now, cpu: _other }) => text(now)' }, /“cpu” isn’t used/],
     [{ needs: 'data: http.get("http://example.com/", number)', view: '({ data }) => show(data, (n) => text(n))' }, /not assignable/],
     [{ needs: 'data: f.json("{home}/a.json", number)', view: '({ data }) => text(data.value)' }, /'value' does not exist/],
@@ -167,12 +168,17 @@ test('what is written runs like the source', () => {
   for (const [before, message] of [
     ['export const c = b; import { b } from "./help";', /Imports go at the top/],
     ['await Promise.resolve(5);', /only works in a function/],
+    ['for await (const c of []) String(c);', /only works in a function/],
     ['const exports = 5; export const c = exports;', /can’t be used as a name|reserves name/],
     ['export { Label } from "./help";', /export type/],
     ['import "./helpp";', /Cannot find module/],
   ]) {
     assert.match(make(main(before)).errors.join('\n'), message, before);
   }
+  const named = make({ 'widget.ts': `import * as require from "./help";\nexport const c = require.b;\n${simple()['widget.ts']}`, 'help.ts': 'export const b = 5;' });
+  assert.match(named.errors.join('\n'), /can’t be used as a name/);
+  const only = make({ 'widget.ts': `import "./only";\n${simple()['widget.ts']}`, 'only.ts': 'import "./help";', 'help.ts': 'export const b = 5;' });
+  assert.deepEqual(only.errors, []);
   for (const before of [
     'export type { Label } from "./help";',
     'export const c = async () => { await Promise.resolve(5); };',

@@ -11,9 +11,10 @@ const format = 1;
 // What Driftglass reads at most, in bytes.
 const largest = { 'widget.js': 1 << 20, 'widget.json': 256 << 10 };
 // Of everything in a constant, so that a few of them can't become a lot.
-const mostParts = 20_000;
+const mostParts = 200_000;
 const types = join(dirname(fileURLToPath(import.meta.url)), 'driftglass.d.ts');
-const slashes = path => path.replaceAll('\\', '/');
+// Elsewhere it can be part of a name.
+const slashes = path => (process.platform === 'win32' ? path.replaceAll('\\', '/') : path);
 
 /** Of the need, by the name of the function. The same as in library.js, which a test checks. */
 const needs = {
@@ -157,7 +158,7 @@ function checkStrict(ts, checker, file, say) {
   comments(file);
   // What's written runs from top to bottom, so everything has to be there by then.
   const first = file.statements.findIndex(statement => !ts.isImportDeclaration(statement));
-  for (const late of file.statements.slice(Math.max(first, 0))) {
+  for (const late of first < 0 ? [] : file.statements.slice(first)) {
     if (ts.isImportDeclaration(late)) say(late, 'Imports go at the top of a file.');
   }
   if (file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length) {
@@ -171,7 +172,11 @@ function checkStrict(ts, checker, file, say) {
   const program = declaration => (/[\\/]lib\.[\w.]+\.d\.ts$/.test(declaration.getSourceFile().fileName) ? 'lib' : 'own');
   const visit = node => {
     const parent = node.parent;
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return; // only names
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const names = [node.importClause?.name, node.importClause?.namedBindings?.name, ...(node.importClause?.namedBindings?.elements ?? []).map(one => one.name)];
+      for (const name of names) if (['exports', 'require'].includes(name?.text)) say(name, `“${name.text}” can’t be used as a name.`);
+      return;
+    }
     if (node.kind === ts.SyntaxKind.AnyKeyword) say(node, '“any” isn’t allowed. Use “unknown”, or say what it is.');
     else if (ts.isNonNullExpression(node)) say(node, '“!” isn’t allowed. Check for null first.');
     else if ((ts.isAsExpression(node) && !ts.isConstTypeReference(node.type)) || ts.isTypeAssertionExpression(node)) {
@@ -180,7 +185,7 @@ function checkStrict(ts, checker, file, say) {
     else if (node.kind === ts.SyntaxKind.DeclareKeyword || ts.isModuleDeclaration(node)) say(node, '“declare” and “namespace” aren’t allowed.');
     else if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken) say(node, '“!” isn’t allowed.');
     else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) say(node, '“import()” isn’t allowed.');
-    else if (ts.isAwaitExpression(node) && !inFunction(node)) say(node, '“await” only works in a function.');
+    else if ((ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)) && !inFunction(node)) say(node, '“await” only works in a function.');
     else if (ts.isIdentifier(node) && ['exports', 'require'].includes(node.text) && ts.isDeclaration(parent) && parent.name === node && !ts.isPropertyAssignment(parent)) {
       say(node, `“${node.text}” can’t be used as a name.`);
     } else if (ts.isImportTypeNode(node) || ts.isImportEqualsDeclaration(node) || ts.isMetaProperty(node)) say(node, 'Use an ordinary import.');
@@ -260,6 +265,7 @@ function isUsed(ts, checker, name, body) {
   if (!ts.isIdentifier(name)) return name.elements.some(part => part.name && isUsed(ts, checker, part.name, body));
   const symbol = checker.getSymbolAtLocation(name);
   const uses = node => {
+    if (ts.isTypeNode(node)) return false; // there's nothing left of that when it runs
     if (ts.isShorthandPropertyAssignment(node) && checker.getShorthandAssignmentValueSymbol(node) === symbol) return true;
     if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === symbol) return true;
     return ts.forEachChild(node, uses) ?? false;
@@ -287,6 +293,7 @@ function evaluate(ts, checker, node, known = new Map()) {
   // The same constant can be in many places, and is written out in all of them.
   const sizes = new Map();
   const size = value => {
+    if (typeof value === 'string') return value.length + 1;
     if (value === null || typeof value !== 'object') return 1;
     if (!sizes.has(value)) sizes.set(value, Object.values(value).reduce((sum, part) => sum + size(part), 1));
     return sizes.get(value);
