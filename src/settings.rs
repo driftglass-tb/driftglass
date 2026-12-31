@@ -241,6 +241,16 @@ pub fn set_original_auto_hide(value: Option<bool>) {
     }
 }
 
+/// Text from anywhere in the current user's registry.
+pub fn read_text(key: PCWSTR, name: PCWSTR) -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let data = Some(text.as_mut_ptr().cast());
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, data, Some(&mut size)) }.ok().ok()?;
+    let end = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
+    Some(String::from_utf16_lossy(&text[..end]))
+}
+
 fn read(name: PCWSTR) -> Option<u32> {
     read_from(KEY, name)
 }

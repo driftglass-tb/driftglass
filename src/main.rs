@@ -54,11 +54,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // Manual rescue if the Windows taskbar is ever left hidden.
-        ["--restore"] => {
-            if !renamed::is_old_running() {
-                renamed::take_over(); // it knows how the taskbar was
-            }
-            taskbar::show();
+        ["--restore"] => restore(),
+        // VlyGet runs this before it removes the app.
+        ["--before-uninstall"] => {
+            restore();
+            autostart::turn_off_for_this_copy();
         }
         ["--watchdog", pid] => watchdog::run(pid.parse().unwrap_or(0)),
         // The panes and the settings window, opened by the dock.
@@ -98,6 +98,13 @@ fn main() {
         }
         _ => run_docks(false),
     }
+}
+
+fn restore() {
+    if !renamed::is_old_running() {
+        renamed::take_over(); // it knows how the taskbar was
+    }
+    taskbar::show();
 }
 
 /// The docks, with the settings on top after an update.
