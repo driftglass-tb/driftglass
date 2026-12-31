@@ -49,7 +49,7 @@ struct Lifted {
     /// Its left and top in the grid while it's moved.
     at: (f32, f32),
     /// How it was, for when it's cancelled.
-    before: (Vec<Widget>, Size),
+    before: Vec<Widget>,
 }
 
 #[derive(Clone)]
@@ -290,13 +290,15 @@ fn get_value(address: &str, path: &str) -> Result<(String, String), String> {
 
 fn value_at(json: &Value, path: &str) -> Result<String, String> {
     let parts = path.split(['.', '[', ']']).filter(|part| !part.is_empty());
-    let found = parts.fold(json, |value, part| match value {
-        Value::List(items) => part.parse::<usize>().ok().and_then(|index| items.get(index)).unwrap_or(&Value::Null),
-        value => value.get(part),
+    let found = parts.fold(json.clone(), |value, part| match &value {
+        // How many there are.
+        Value::List(items) if part == "length" => Value::Number(items.len() as f64),
+        Value::List(items) => part.parse::<usize>().ok().and_then(|index| items.get(index)).cloned().unwrap_or(Value::Null),
+        value => value.get(part).clone(),
     });
     match found {
         Value::Null | Value::List(_) | Value::Object(_) => Err("There’s no single value at that place.".into()),
-        Value::Number(number) => Ok(number_text(*number, &separator(LOCALE_STHOUSAND), &separator(LOCALE_SDECIMAL))),
+        Value::Number(number) => Ok(number_text(number, &separator(LOCALE_STHOUSAND), &separator(LOCALE_SDECIMAL))),
         value => Ok(value.show()),
     }
 }
@@ -356,6 +358,7 @@ impl App for Panel {
     }
 
     fn closing(&mut self) {
+        self.put_back();
         self.save(None);
     }
 
@@ -366,6 +369,8 @@ impl App for Panel {
             Message::Open(target) => {
                 ui.check(open(&target));
             }
+            // Not while something is held, because that can still be cancelled.
+            Message::Save if self.lifted.is_some() => ui.after(SAVE_DELAY, Message::Save),
             Message::Save => self.save(Some(ui)),
             Message::Tick100 | Message::Clocks => {}
             Message::Frame => self.keep_scrolling(ui),
@@ -727,7 +732,7 @@ impl Panel {
                 let width = ui.size.0 - 2.0 * SIDE;
                 let place = places(&self.sizes(), width)[index];
                 let from = Self::in_grid(drag.from, ui);
-                let before = (self.state.widgets.clone(), self.state.widgets[index].size);
+                let before = self.state.widgets.clone();
                 let (grip, at) = ((from.0 - place.left, from.1 - place.top), (place.left, place.top));
                 self.lifted = Some(Lifted { id, is_resizing, grip, mouse: drag.at, at, before });
                 self.follow(ui);
@@ -743,29 +748,32 @@ impl Panel {
             }
             Phase::End => {
                 if let Some(lifted) = self.lifted.take() {
-                    self.put_down(&lifted, ui);
+                    self.put_down(&lifted.id, lifted.is_resizing, lifted.at, ui);
                     self.changed(ui);
                 }
             }
             Phase::Cancel => {
-                if let Some(lifted) = self.lifted.take() {
-                    self.put_down(&lifted, ui);
-                    let (before, size) = lifted.before;
-                    self.state.widgets = before;
-                    if let Some(widget) = self.widget(&lifted.id) {
-                        widget.size = size;
-                    }
+                if let Some(lifted) = &self.lifted {
+                    let (id, is_resizing, at) = (lifted.id.clone(), lifted.is_resizing, lifted.at);
+                    self.put_down(&id, is_resizing, at, ui);
+                    self.put_back();
                 }
             }
         }
     }
 
+    /// Everything as it was before something was moved or resized.
+    fn put_back(&mut self) {
+        if let Some(lifted) = self.lifted.take() {
+            self.state.widgets = lifted.before;
+        }
+    }
+
     /// So that it glides to its place from where it is.
-    fn put_down(&mut self, lifted: &Lifted, ui: &Ui<Message>) {
-        if !lifted.is_resizing && let Some(index) = self.index_of(&lifted.id) {
+    fn put_down(&mut self, id: &str, is_resizing: bool, (left, top): (f32, f32), ui: &Ui<Message>) {
+        if !is_resizing && let Some(index) = self.index_of(id) {
             let (wide, high) = extent(self.state.widgets[index].size, ui.size.0 - 2.0 * SIDE);
-            let (left, top) = lifted.at;
-            self.glide.put(&lifted.id, crate::canvas::rect(left, top, left + wide, top + high));
+            self.glide.put(id, crate::canvas::rect(left, top, left + wide, top + high));
         }
     }
 
@@ -822,6 +830,7 @@ mod tests {
     fn finds_a_value() {
         let json = Value::parse(r#"{"prices":{"gbp":12345.678901},"items":[{"name":"First"}],"ok":true,"none":null}"#).unwrap();
         assert_eq!(value_at(&json, "items[0].name").unwrap(), "First");
+        assert_eq!(value_at(&json, "items.length").unwrap(), "1");
         assert_eq!(value_at(&json, "ok").unwrap(), "true");
         assert!(value_at(&json, "prices.gbp").unwrap().contains("345"));
         for wrong in ["items", "items[1].name", "none", "a.b", ""] {
@@ -993,6 +1002,17 @@ mod tests {
         // Escape puts it back.
         let now = order(&host);
         assert_ne!(now, before);
+        // Closing it, or saving, while it's held does too.
+        host.hold(cover(&host, "To-do"));
+        let far = cover(&host, "System");
+        host.move_to(far);
+        host.move_to(far);
+        assert_ne!(order(&host), now);
+        host.tell(Message::Save);
+        assert!(host.app.is_unsaved);
+        host.app.closing();
+        assert_eq!((order(&host), host.app.is_unsaved), (now.clone(), false));
+        host.release(far);
         host.drag_and_cancel(cover(&host, "To-do"), cover(&host, "System"));
         assert_eq!(order(&host), now);
         assert!(host.app.is_arranging);

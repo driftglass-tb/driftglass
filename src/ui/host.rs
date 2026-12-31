@@ -723,6 +723,9 @@ impl<A: App> Host<A> {
         {
             editor.select_all();
         }
+        if self.raised > 0 && index.is_some() {
+            self.rise(); // the keyboard may be over this one too
+        }
         if let Some(message) = done {
             self.send(message);
         }
@@ -1721,6 +1724,11 @@ pub mod tests {
         /// Presses the mouse there, without letting go.
         pub fn hold(&mut self, at: (f32, f32)) {
             self.mouse_down(at, false);
+            self.finish();
+        }
+
+        pub fn release(&mut self, at: (f32, f32)) {
+            self.mouse_up(at);
             self.finish();
         }
 

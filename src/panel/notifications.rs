@@ -294,7 +294,7 @@ impl Notifications {
             row([plain_button(label, Message::Expand(app.into()).into()).dim().font_size(12.0)])
         });
         let cards = items[..shown].iter().map(|one| Some(self.card(one, ui)));
-        column(some(std::iter::once(Some(head.at_least(24.0).pad(2.0, 0.0))).chain(cards).chain([more]))).gap(3.0).group()
+        column(some(std::iter::once(Some(head.at_least(24.0).pad(2.0, 0.0))).chain(cards).chain([more]))).gap(3.0).group().key(&format!("group {app}"))
     }
 
     fn card(&self, one: &Notification, ui: &Ui<Outer>) -> Element<Outer> {
@@ -443,6 +443,20 @@ mod tests {
         assert!(!text.contains("Third"));
         host.click_on("1 more");
         assert!(host.text().contains("Third") && host.text().contains("Show fewer"));
+    }
+
+    #[test]
+    fn clear_stays_with_its_app() {
+        let mut host = host();
+        host.hold(host.middle_of("Clear all from Chat"));
+        // Something new puts the other app where this one was.
+        if let Some(Ok(found)) = &mut host.app.notifications.found {
+            found.swap(0, 1);
+        }
+        host.save_picture("notifications-moved");
+        let mail = host.middle_of("Clear all from Mail");
+        host.release(mail);
+        assert_eq!(host.app.notifications.found.as_ref().unwrap().as_ref().unwrap().len(), 4);
     }
 
     #[test]

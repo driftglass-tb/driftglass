@@ -140,8 +140,14 @@ pub fn write_custom(custom: &Custom) -> Value {
     }
     // The code of one from before is still in there.
     if custom.html.is_none() {
-        let config = custom.config.iter().map(|(name, value)| (name.clone(), text(value)));
-        set(&mut json, "config", Value::Object(config.collect()));
+        let mut config = json.get("config").clone();
+        for (name, value) in &custom.config {
+            // What didn't change stays as it was, also if it isn't text.
+            if config.get(name).show() != *value {
+                set(&mut config, name, text(value));
+            }
+        }
+        set(&mut json, "config", config);
     }
     json
 }
@@ -217,7 +223,7 @@ mod tests {
         let before = r#"{"version":1,"widgets":[{"id":"a1","type":"todo","size":"small","data":{"items":[{"text":"Milk","done":true}]}},
             {"id":"b2","type":"custom:c3","size":"wide","data":{"saved":{"count":4}}},{"id":"odd","type":"x","size":"huge"}],
             "custom":[{"id":"c3","name":"Mine","size":"wide","kind":"code","html":"<b>hi</b>"},
-            {"id":"d4","name":"Trip","size":"small","kind":"countdown","config":{"date":"2027-08-01","text":"Holiday"},"color":"red"},7]}"#;
+            {"id":"d4","name":"Trip","size":"small","kind":"countdown","config":{"date":"2027-08-01","text":"Holiday","more":{"a":[1]}},"color":"red"},7]}"#;
         let state = State::read(&Value::parse(before).unwrap()).unwrap();
         assert_eq!(state.widgets.len(), 2);
         assert_eq!(state.custom_of(&state.widgets[1]).unwrap().html.as_deref(), Some("<b>hi</b>"));
@@ -228,6 +234,11 @@ mod tests {
         assert_eq!((again.odd.len(), again.odd_custom.len()), (1, 1));
         assert_eq!(again.write().get("custom").list()[1].get("color").text(), "red");
         assert_eq!(again.write().get("version").number(), Some(1.0));
+        let mut changed = again.custom[1].clone();
+        changed.config.retain(|(name, _)| name == "text");
+        changed.config[0].1.clear();
+        let config = write_custom(&changed).get("config").json();
+        assert_eq!(config, r#"{"date":"2027-08-01","text":"","more":{"a":[1]}}"#);
         assert!(State::read(&Value::parse("{}").unwrap()).is_none());
     }
 
