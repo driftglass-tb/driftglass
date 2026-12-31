@@ -1,7 +1,7 @@
 # Widget platform
 
 How widgets with code work, and why. They're written in TypeScript, and get exactly what they say they need.
-[Making widgets](widgets.md) is how to make one. This is for versions after 0.6.0. The other kinds are in
+[Making widgets](widgets.md) is how to make one. This is for 0.7.0 and newer. The other kinds are in
 [Native cards](cards.md) and [Writing extensions](extensions.md).
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
