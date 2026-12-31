@@ -199,6 +199,7 @@ Extensions can run programs with the same access as you have. Those that didn't 
 the catalog are off until you turn them on, so only do that for those you trust.
 
 **Widgets** can be made in TypeScript too, and only get what they ask for. [Making widgets](docs/widgets.md) explains how.
+They stay where you put them, also after a restart, until you close them.
 
 ## Quick settings
 

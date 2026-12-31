@@ -111,7 +111,10 @@ Details that matter:
   browser. A widget never reads the clipboard.
 - **Web:** `https://` only, at most every 5 seconds and 1 MB. No cookies or Windows sign-in. Redirects aren't
   followed. The address that it really connects to can't be this PC or on the local network, whether
-  `needs` has a name or a number. That also means that it doesn't use a proxy.
+  `needs` has a name or a number.
+- **With a proxy** in Windows' settings, that one connects, so we can't see where to. Then what we find for the
+  name can't be on the local network. A proxy could find something else, but that would also need a certificate
+  for the same name. Proxies that want a sign-in don't work.
 - **Settings** are ours: right-click a widget to fill them in. A widget can read them, but not change them.
   Secrets are encrypted by Windows for this user.
 - **Files:** only JSON, only reading, and only below `{home}`, `{appdata}` or `{localappdata}`, on a drive of
