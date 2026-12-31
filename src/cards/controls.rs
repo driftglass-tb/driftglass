@@ -6,7 +6,7 @@ use super::script;
 use super::script::saved::LONGEST_SECRET;
 use super::script::trust::{self, Level, Remembered};
 use super::value::Value;
-use super::view::{Control, Placed};
+use super::view::{Control, Placed, SCROLL_BAR};
 use super::{Card, store};
 use crate::monitor::Monitor;
 use crate::start::act;
@@ -103,10 +103,41 @@ impl Card {
 
     pub fn is_over_control(&self, (x, y): (i32, i32)) -> bool {
         let mut at = POINT { x, y };
-        unsafe { ScreenToClient(self.hwnd, &mut at) }.as_bool() && self.control_at((at.x, at.y)).is_some()
+        let is_here = unsafe { ScreenToClient(self.hwnd, &mut at) }.as_bool();
+        is_here && (self.bar_at((at.x, at.y)).is_some() || self.control_at((at.x, at.y)).is_some())
+    }
+
+    /// The scrolled part with its bar there, in the list of what's placed, and how far down
+    /// that is from its top.
+    fn bar_at(&self, (x, y): (i32, i32)) -> Option<(usize, f32)> {
+        let scale = scale(self.hwnd);
+        let at = (x as f32 / scale, y as f32 / scale);
+        let part = self.placed.iter().position(|placed| {
+            let can_scroll = placed.scroll().is_some_and(|scroll| scroll.hidden > 0.0);
+            can_scroll && contains(&placed.area, at) && at.0 >= placed.area.right - SCROLL_BAR
+        })?;
+        Some((part, at.1 - self.placed[part].area.top))
+    }
+
+    /// `y` is in the window, in pixels.
+    fn drag_bar(&mut self, y: i32) {
+        let Some((name, held)) = &self.dragged else { return };
+        let is_it = |placed: &Placed| placed.scroll().is_some_and(|scroll| scroll.name == *name && scroll.hidden > 0.0);
+        let Some(part) = self.placed.iter().position(is_it) else { return };
+        let area = self.placed[part].area;
+        let Some(scroll) = self.placed[part].scroll() else { return };
+        let (top, length) = scroll.bar(&area);
+        let moved = y as f32 / scale(self.hwnd) - area.top - held - top;
+        let room = area.bottom - area.top - length;
+        if room > 0.0 {
+            self.scroll(part, moved * scroll.hidden / room);
+        }
     }
 
     pub fn mouse_moved(&mut self, at: (i32, i32), is_down: bool) {
+        if self.dragged.is_some() {
+            return self.drag_bar(at.1);
+        }
         unsafe {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -200,6 +231,16 @@ impl Card {
     }
 
     pub fn mouse_down(&mut self, at: (i32, i32)) {
+        if let Some((part, y)) = self.bar_at(at)
+            && let Some(scroll) = self.placed[part].scroll()
+        {
+            let (top, length) = scroll.bar(&self.placed[part].area);
+            // Next to it, its middle goes there.
+            let held = if (top..top + length).contains(&y) { y - top } else { length / 2.0 };
+            self.dragged = Some((scroll.name.clone(), held));
+            unsafe { SetCapture(self.hwnd) };
+            return self.drag_bar(at.1);
+        }
         let found = self.control_at(at);
         self.usage.pressed = found.map(|(index, _)| index);
         (self.usage.focus, self.usage.shows_focus) = (self.usage.pressed, false);
@@ -215,6 +256,9 @@ impl Card {
 
     pub fn mouse_up(&mut self, at: (i32, i32)) {
         let _ = unsafe { ReleaseCapture() };
+        if self.dragged.take().is_some() {
+            return;
+        }
         let pressed = self.usage.pressed.take();
         let is_same = pressed.is_some() && self.control_at(at).map(|(index, _)| index) == pressed;
         if is_same && let Some(Control::Button(action)) = pressed.and_then(|index| self.control(index)) {

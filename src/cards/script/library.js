@@ -25,6 +25,7 @@ export const literal = (value) => ({ literal: value });
 export const maybe = (shape) => ({ maybe: shape });
 export const listOf = (shape) => ({ list: shape });
 export const object = (fields) => ({ object: fields });
+export const imageAt = (address) => ({ image: address });
 export const either = (one, other) => ({ either: [one, other] });
 
 export const clock = (options) => ({ type: "clock", ...options });
@@ -39,6 +40,7 @@ export const files = {
 };
 export const http = {
   get: (address, shape, options) => ({ type: "http.get", address, shape, ...options }),
+  image: (address, options) => ({ type: "http.image", address, ...options }),
 };
 export const setting = {
   text: (title, options) => ({ type: "setting.text", title, ...options }),
@@ -90,7 +92,7 @@ const later = (does) => {
   return count;
 };
 
-/** `source` is an import of a `.png` file. */
+/** `source` is an import of a file, or comes from the web. */
 export const image = (source, { width, align, gap } = {}) => ({
   type: "Driftglass.Image",
   source: source.image,

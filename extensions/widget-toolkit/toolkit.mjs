@@ -96,7 +96,7 @@ async function tryOut(folder) {
   console.log('Save a file to see it change. Close the widget to stop.');
   let waiting;
   watch(folder, { recursive: true }, (_, name) => {
-    if (!name || !/\.(ts|png)$/.test(name) || name === types) return;
+    if (!name || !/\.(ts|png|jpe?g|webp|gif)$/.test(name) || name === types) return;
     clearTimeout(waiting); // editors can save in more than one step
     waiting = setTimeout(again, 100);
   });

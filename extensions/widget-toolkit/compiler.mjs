@@ -27,6 +27,7 @@ const needs = {
   'files.json': (path, shape, options) => ({ type: 'files.json', path, shape, ...options }),
   'files.newest': (path, shape, options) => ({ type: 'files.newest', path, shape, ...options }),
   'http.get': (address, shape, options) => ({ type: 'http.get', address, shape, ...options }),
+  'http.image': (address, options) => ({ type: 'http.image', address, ...options }),
   'setting.text': (title, options) => ({ type: 'setting.text', title, ...options }),
   'setting.number': (title, options) => ({ type: 'setting.number', title, ...options }),
   'setting.toggle': (title, options) => ({ type: 'setting.toggle', title, ...options }),
@@ -42,6 +43,7 @@ const shapes = {
   maybe: shape => ({ maybe: shape }),
   listOf: shape => ({ list: shape }),
   object: fields => ({ object: fields }),
+  imageAt: address => ({ image: address }),
   either: (one, other) => ({ either: [one, other] }),
 };
 const constants = { number: 'number', percent: 'percent', string: 'text', boolean: 'boolean', time: 'time' };
@@ -237,7 +239,19 @@ function describe(ts, checker, file) {
   if (!ts.isObjectLiteralExpression(wanted)) throw new Mistake(wanted, 'Write out the needs here.');
   const all = value('needs');
   checkUse(ts, checker, wanted, all, parts.get('view'));
+  for (const need of wanted.properties) {
+    const { type, shape } = all[need.name.text];
+    if (type !== 'http.get' && hasImages(shape)) throw new Mistake(need, 'imageAt() only works in an http.get.');
+  }
   return { id, title, description: about, version: release, size, needs: all };
+}
+
+function hasImages(shape) {
+  if (shape === null || typeof shape !== 'object') return false;
+  const [[kind, inside]] = Object.entries(shape);
+  if (kind === 'image') return true;
+  if (kind === 'literal') return false;
+  return kind === 'object' ? Object.values(inside).some(hasImages) : [inside].flat().some(hasImages);
 }
 
 /** Every need has to be used, by the view or by a web request. */
@@ -252,7 +266,7 @@ function checkUse(ts, checker, wanted, all, view) {
     if (name.dotDotDotToken) throw new Mistake(name, 'Name every need here.');
     if (isUsed(ts, checker, name.name, view.body)) used.add((name.propertyName ?? name.name).text);
   }
-  for (const need of Object.values(all).filter(need => need.type === 'http.get')) {
+  for (const need of Object.values(all).filter(need => need.type.startsWith('http.'))) {
     for (const text of [need.address, ...Object.values(need.headers ?? {})]) {
       for (const [, hole] of text.matchAll(/\{([^}]*)\}/g)) {
         if (!all[hole]?.type.startsWith('setting.')) throw new Mistake(wanted, `“{${hole}}” isn’t one of the settings in needs.`);
@@ -378,7 +392,30 @@ const imagePath = (root, file, text) => slashes(resolve(dirname(file.fileName), 
 /** Whether that's one of our images, and not a file of TypeScript with such a name. */
 function isImage(ts, checker, from) {
   const [declaration] = checker.getSymbolAtLocation(from)?.declarations ?? [];
-  return Boolean(declaration) && ts.isModuleDeclaration(declaration) && from.text.endsWith('.png');
+  return Boolean(declaration) && ts.isModuleDeclaration(declaration) && /\.(png|jpe?g|webp|gif)$/.test(from.text);
+}
+
+/** The width and height of an image. Nothing if it isn't one. */
+function sizeOf(data) {
+  const text = (from, to) => data.toString('latin1', from, to);
+  try {
+    if (text(0, 8) === '\x89PNG\r\n\x1a\n') return [data.readUInt32BE(16), data.readUInt32BE(20)];
+    if (/^GIF8[79]a$/.test(text(0, 6))) return [data.readUInt16LE(6), data.readUInt16LE(8)];
+    if (text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP') {
+      const kind = text(12, 16);
+      if (kind === 'VP8X') return [data.readUIntLE(24, 3) + 1, data.readUIntLE(27, 3) + 1];
+      if (kind === 'VP8 ') return [data.readUInt16LE(26) & 0x3fff, data.readUInt16LE(28) & 0x3fff];
+      if (kind === 'VP8L') return [(data.readUInt32LE(21) & 0x3fff) + 1, ((data.readUInt32LE(21) >>> 14) & 0x3fff) + 1];
+    }
+    if (data.readUInt16BE(0) !== 0xffd8) return undefined;
+    // The size is in the first part that starts an image.
+    for (let at = 2; data[at] === 0xff; at += 2 + data.readUInt16BE(at + 2)) {
+      while (data[at + 1] === 0xff) at += 1;
+      const kind = data[at + 1];
+      if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)];
+    }
+  } catch { /* It ends too early. */ }
+  return undefined;
 }
 
 /** Every image that's imported, by its name. */
@@ -395,8 +432,8 @@ function readImages(ts, checker, own, root) {
     bytes += statSync(path).size;
     if (bytes > mostImages.bytes) throw new Mistake(from, `All images together can be up to ${mostImages.bytes >> 10} KB.`);
     const data = readFileSync(path);
-    if (data.length < 24 || data.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') throw new Mistake(from, 'This isn’t a PNG image.');
-    const [width, height] = [data.readUInt32BE(16), data.readUInt32BE(20)];
+    const [width, height] = sizeOf(data) ?? [];
+    if (!width || !height) throw new Mistake(from, 'This isn’t an image that can be used.');
     pixels += width * height;
     if (Math.max(width, height) > mostImages.side || pixels > mostImages.pixels) {
       throw new Mistake(from, `Images can be up to ${mostImages.side} pixels wide and high, and ${mostImages.pixels / 1e6} million pixels together.`);

@@ -22,7 +22,7 @@ fn grants(needs: &Value) -> Vec<Grant<'_>> {
     for (_, need) in all {
         let (kind, shape) = (need.get("type").text(), need.get("shape"));
         let target = match kind {
-            "http.get" => format!("{} {}", need.get("address").text(), need.get("headers").json()),
+            "http.get" | "http.image" => format!("{} {}", need.get("address").text(), need.get("headers").json()),
             "files.json" | "files.newest" => need.get("path").text().into(),
             "link" => need.get("address").text().into(),
             "links" => need.get("site").text().into(),
@@ -30,6 +30,11 @@ fn grants(needs: &Value) -> Vec<Grant<'_>> {
             // Shown as settings, or only about the widget itself.
             _ => continue,
         };
+        if kind == "http.get" {
+            images(shape, &mut |address| {
+                grants.push(Grant { kind: "image", target: address.into(), days: 1.0, shape: &Value::Null });
+            });
+        }
         let days = need.get("days").number().unwrap_or(1.0).floor();
         for hole in Request::read(need).map(|request| request.holes()).unwrap_or_default() {
             if needs.get(&hole).get("type").text() == "setting.secret" {
@@ -40,6 +45,20 @@ fn grants(needs: &Value) -> Vec<Grant<'_>> {
         grants.push(Grant { kind, target, days, shape });
     }
     grants
+}
+
+/// Where the images are that a shape has the addresses of.
+fn images<'a>(shape: &'a Value, found: &mut impl FnMut(&'a str)) {
+    let Value::Object(parts) = shape else { return };
+    for (kind, inside) in parts {
+        match (kind.as_str(), inside) {
+            ("image", Value::Text(address)) => found(address),
+            ("literal", _) => {}
+            ("object", Value::Object(fields)) => fields.iter().for_each(|(_, shape)| images(shape, found)),
+            ("either", Value::List(two)) => two.iter().for_each(|shape| images(shape, found)),
+            (_, inside) => images(inside, found),
+        }
+    }
 }
 
 impl Grant<'_> {
@@ -182,6 +201,8 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
         };
         let what = match grant.kind {
             "http.get" => format!("Gets data from {}", host()),
+            "http.image" => format!("Shows an image from {}", host()),
+            "image" => format!("Shows images from {}", host()),
             "secret" => format!("Sends the key that you fill in to {}", host()),
             "files.json" => format!("Reads {}", place()),
             "files.newest" => format!("Reads files in {}", place()),
@@ -198,7 +219,7 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
             }
             "files.newest" => parts[fixed..].join("\\"),
             // Without the site, and without the headers.
-            "http.get" => {
+            "http.get" | "http.image" | "image" => {
                 let address = target.split(' ').next().unwrap_or_default();
                 address.splitn(4, '/').nth(3).map(|path| format!("/{path}")).unwrap_or_default()
             }
@@ -288,6 +309,17 @@ mod tests {
         assert_eq!(describe(&odd, None)[0].detail, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
         assert!(can_leak(&needs(OLD)));
         assert!(!can_leak(&needs(r#"{"site":{"type":"links","site":"https://example.com"},"cpu":{"type":"system.cpu"}}"#)));
+    }
+
+    #[test]
+    fn says_where_images_are_from() {
+        let old = r#"{"all":{"type":"http.get","address":"https://a.com/all","shape":{"list":{"object":{"icon":{"image":"https://b.com/{}.png"}}}}},
+            "cam":{"type":"http.image","address":"https://c.com/cam"}}"#;
+        let lines: Vec<String> = describe(&needs(old), None).iter().map(|line| format!("{}: {}", line.what, line.detail)).collect();
+        assert_eq!(lines, ["Shows images from b.com: /{}.png", "Gets data from a.com: /all: icon", "Shows an image from c.com: /cam"]);
+        assert!(covers(&needs(old), &needs(old)));
+        assert!(!covers(&needs(old), &needs(&old.replace("b.com", "d.com"))));
+        assert!(!covers(&needs(&old.replace(r#"{"image":"https://b.com/{}.png"}"#, r#""text""#)), &needs(old)));
     }
 
     #[test]

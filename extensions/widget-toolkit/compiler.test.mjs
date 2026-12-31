@@ -29,8 +29,8 @@ function make(files, prepare = () => {}) {
   }
 }
 
-const names = `import { bar, button, clock, copy, files as f, http, link, links, number, object, setting, show, storage, string, text, widget } from "driftglass";
-export const all = [bar, button, clock, copy, f, http, link, links, number, object, setting, show, storage, string, text];
+const names = `import { bar, button, clock, copy, files as f, http, image, imageAt, link, links, listOf, number, object, setting, show, storage, string, text, widget } from "driftglass";
+export const all = [bar, button, clock, copy, f, http, image, imageAt, link, links, listOf, number, object, setting, show, storage, string, text];
 `;
 const simple = ({ before = '', needs = 'now: clock()', view = '({ now }) => text(now)', more = '' } = {}) => ({
   'widget.ts': `${names}${before}
@@ -173,10 +173,10 @@ test('images become part of it', () => {
     ['./b.png', dot, /no such image/],
     ['../a.png', dot, /no such image/],
     ['a.png', dot, /no such image/],
-    ['./a.png', Buffer.from('<svg/>'), /isn’t a PNG/],
+    ['./a.png', Buffer.from('<svg/>'), /isn’t an image/],
     ['./a.png', Buffer.concat([dot, Buffer.alloc(500 << 10)]), /up to 500 KB/],
     ['./a.png', large, /million pixels/],
-    ['./a.jpg', dot, /Cannot find module/],
+    ['./a.svg', dot, /Cannot find module/],
   ]) {
     assert.match(make({ ...withImage(from), 'a.png': image }).errors.join('\n'), message, from);
   }
@@ -188,6 +188,34 @@ test('images become part of it', () => {
   } finally {
     rmSync(outside, { recursive: true });
   }
+});
+
+test('images can be in other formats', () => {
+  // Each is 16 by 8.
+  for (const [name, base64] of Object.entries({
+    'jpg': '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDlaKKK+eP0k//Z',
+    'jpeg': '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wgARCAAIABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/aAAwDAQACEAMQAAABlA6k/8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABBQI//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQAGPwI//8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABPyE//9oADAMBAAIAAwAAABAP/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPxB//8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABPxA//9k=',
+    'gif': 'R0lGODdhEAAIAIEAAMgoFAAAAAAAAAAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7',
+    'webp': 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQAAgAAUAmJaACdLoB+AADsAD+8MQL/yC9W+bbt/92T/bJ/tk/+MAAAAA=',
+    'lossless.webp': 'UklGRh4AAABXRUJQVlA4TBEAAAAvD8ABAAdQlCKXov+BiOh/AAA=',
+    'alpha.webp': 'UklGRkgAAABXRUJQVlA4WAoAAAAQAAAADwAABwAAQUxQSAoAAAABB9CxiAhERP8DVlA4IBgAAAAwAQCdASoQAAgAAUAmJaQAA3AA/v0gUAA=',
+  })) {
+    const image = Buffer.from(base64, 'base64');
+    assert.deepEqual(make({ ...withImage(`./a.${name}`), [`a.${name}`]: image }).errors, [], name);
+    assert.match(make({ ...withImage(`./a.${name}`), [`a.${name}`]: image.subarray(0, 5) }).errors.join('\n'), /isn’t an image/, name);
+  }
+});
+
+test('images from the web', () => {
+  const use = (needs, view) => errors({ needs, view });
+  assert.equal(use(
+    'cam: http.image("https://a.com/cam.jpg?{city}", { every: 60 }), city: setting.text("City"), all: http.get("https://a.com/all", listOf(object({ cover: imageAt("https://b.com") })))',
+    '({ cam, all }) => [show(cam, (it) => image(it)), show(all, (list) => list.map(({ cover }) => image(cover, { width: 20 })))]',
+  ), '');
+  assert.match(use('all: f.json("{home}/a.json", listOf(object({ image: imageAt("https://b.com") })))', '({ all }) => show(all, () => text("a"))'), /only works in an http.get/);
+  assert.equal(use('all: f.json("{home}/a.json", object({ image: string }))', '({ all }) => [show(all, (it) => text(it.image)), false && image(imageAt)]').includes('only works'), false);
+  assert.match(use('cam: http.image("https://a.com/{city}")', '({ cam }) => show(cam, (it) => image(it))'), /isn’t one of the settings/);
+  assert.match(use('cam: http.image("https://a.com/cam")', '({ cam }) => show(cam, (it) => text(it))'), /not assignable/);
 });
 
 test('a few constants cannot take forever', () => {
