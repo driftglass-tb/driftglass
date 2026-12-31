@@ -177,8 +177,9 @@ impl Card {
     /// Whether there's something to scroll. That's the one that's in use, or else the first one.
     fn scroll_with(&mut self, key: VIRTUAL_KEY) -> bool {
         let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
-        let used = self.usage.focus.and_then(|focus| controls.nth(focus)?.within);
-        let Some(part) = used.or_else(|| self.placed.iter().position(|placed| placed.scroll().is_some_and(|scroll| scroll.hidden > 0.0))) else { return false };
+        let can_scroll = |placed: &Placed| placed.scroll().is_some_and(|scroll| scroll.hidden > 0.0);
+        let used = self.usage.focus.and_then(|focus| controls.nth(focus)?.within).filter(|part| can_scroll(&self.placed[*part]));
+        let Some(part) = used.or_else(|| self.placed.iter().position(can_scroll)) else { return false };
         let page = self.placed[part].area.bottom - self.placed[part].area.top;
         let page = page - (page / 4.0).min(NOTCH / 2.0); // some of it stays in sight
         let by = match key {
