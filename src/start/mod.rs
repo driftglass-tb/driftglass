@@ -27,6 +27,10 @@ use extensions::{Command, Launch};
 use field::Field;
 pub use hook::set_enabled;
 pub fn native_taskbar_pins() -> Vec<(String, String)> { sources::taskbar_pins() }
+/// Starts an app, by its path or its place in the shell.
+pub fn open_app(target: String) { act::open(target, false) }
+/// Runs a program with its arguments.
+pub fn run_command(command: &str) { act::run(search::Runner::Direct, command, false) }
 use memory::Memory;
 use search::{Action, App, Entry, Icon, Power, Scope, Sources};
 use sources::{Files, Picture};

@@ -500,9 +500,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_MBUTTONUP => {
             with_bar(|bar| {
-                // For several windows, it's not clear which one is meant.
-                if let [window] = bar.windows_at(hwnd, at)[..] {
-                    app_windows::close(window);
+                if let Some(Item::Task(index)) = bar.item_at(hwnd, at) {
+                    bar.mute_preview();
+                    launch(&bar.tasks[index]);
                 }
             });
         }
@@ -936,10 +936,7 @@ impl Bar {
     fn task_clicked(&mut self, index: usize) {
         let task = &self.tasks[index];
         if task.windows.is_empty() {
-            let target = if task.app.contains('!') || icons::is_web_app(&task.app) { format!("shell:AppsFolder\\{}", task.app) } else { task.app.clone() };
-            let target = windows::core::HSTRING::from(target);
-            unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-            return;
+            return launch(task);
         }
         if let [window] = &task.windows[..] {
             let hwnd = window.hwnd;
@@ -1755,6 +1752,27 @@ fn drop_place(left: f32, width: f32, count: usize) -> (usize, f32) {
 
 fn index_of(docks: &[Dock], hwnd: HWND) -> usize {
     docks.iter().position(|dock| dock.hwnd == hwnd).unwrap_or(MAIN)
+}
+
+/// Starts the app, also when it's already open. Most then open another window.
+fn launch(task: &Task) {
+    let app = &task.app;
+    if std::path::Path::new(app).is_absolute() {
+        return start::open_app(app.clone());
+    }
+    if app.contains('!') || icons::is_web_app(app) || icons::name_of_app(app).is_some() {
+        return start::open_app(format!("shell:AppsFolder\\{app}"));
+    }
+    // An id that Windows can't start, such as that of a browser profile.
+    if !task.windows.is_empty() {
+        if let Some(command) = icons::relaunch_command(task.front) {
+            return start::run_command(&command);
+        }
+        if let (Some(program), _) = icons::shell_names(task.front) {
+            return start::open_app(program);
+        }
+    }
+    start::open_app(app.clone());
 }
 
 /// Opens a program or settings page.

@@ -1,9 +1,9 @@
 //! Gets a window's icon: from the window, its Store app, or its .exe.
 
-use windows::Win32::Foundation::{CloseHandle, E_OUTOFMEMORY, HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, E_OUTOFMEMORY, HWND, LPARAM, PROPERTYKEY, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{
@@ -205,15 +205,24 @@ pub fn shell_names(hwnd: HWND) -> (Option<String>, Option<String>) {
 
 /// Store apps always have one, others can.
 fn app_id(hwnd: HWND) -> Option<String> {
+    window_property(hwnd, &PKEY_AppUserModel_ID)
+}
+
+/// How to open another window like this one, if the app says so. Browsers put the profile in.
+pub fn relaunch_command(hwnd: HWND) -> Option<String> {
+    window_property(hwnd, &PKEY_AppUserModel_RelaunchCommand)
+}
+
+fn window_property(hwnd: HWND, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
-        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let value = store.GetValue(key).ok()?;
         if value.is_empty() {
             return None;
         }
-        let id = PropVariantToStringAlloc(&value).ok()?;
-        let text = id.to_string().ok();
-        CoTaskMemFree(Some(id.0.cast()));
+        let value = PropVariantToStringAlloc(&value).ok()?;
+        let text = value.to_string().ok();
+        CoTaskMemFree(Some(value.0.cast()));
         text.filter(|text| !text.is_empty())
     }
 }
