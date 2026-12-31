@@ -28,6 +28,19 @@ pub fn get_url(url: &str) -> Result<String> {
     get_bytes(url).map(|reply| String::from_utf8_lossy(&reply).into_owned())
 }
 
+/// The same, and `http://` for servers on this PC.
+pub fn get_data(url: &str) -> Result<String> {
+    let Some(rest) = url.strip_prefix("http://") else { return get_url(url) };
+    let split = rest.find('/').unwrap_or(rest.len());
+    let (address, path) = rest.split_at(split);
+    let (host, port) = address.split_once(':').unwrap_or((address, "80"));
+    let port = port.parse().ok().filter(|_| ["127.0.0.1", "localhost"].contains(&host));
+    let port = port.ok_or_else(|| Error::new(E_FAIL, "Only this PC can be reached without https://"))?;
+    let path = if path.is_empty() { "/" } else { path };
+    request(host, Some(port), path, PCWSTR::null(), MAX_REPLY)
+        .map(|reply| String::from_utf8_lossy(&reply).into_owned())
+}
+
 pub fn get_bytes(url: &str) -> Result<Vec<u8>> {
     get_any(url, PCWSTR::null(), MAX_REPLY)
 }
@@ -49,18 +62,23 @@ fn get_any(url: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>> {
     }
     let path = path.split('#').next().unwrap_or_default();
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-    request(host, &path, agent, most)
+    request(host, None, &path, agent, most)
 }
 
 pub fn get(host: &str, path: &str) -> Result<String> {
-    request(host, path, PCWSTR::null(), MAX_REPLY).map(|reply| String::from_utf8_lossy(&reply).into_owned())
+    request(host, None, path, PCWSTR::null(), MAX_REPLY).map(|reply| String::from_utf8_lossy(&reply).into_owned())
 }
 
-fn request(host: &str, path: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>> {
+/// `local` is the port of a server on this PC, which is reached without encryption or a proxy.
+fn request(host: &str, local: Option<u16>, path: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>> {
+    let (proxy, port, flags) = match local {
+        Some(port) => (WINHTTP_ACCESS_TYPE_NO_PROXY, port, WINHTTP_OPEN_REQUEST_FLAGS(0)),
+        None => (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_FLAG_SECURE),
+    };
     unsafe {
         let session = Handle::new(WinHttpOpen(
             agent,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            proxy,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -68,7 +86,7 @@ fn request(host: &str, path: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>
         WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS)?;
         let host = HSTRING::from(host);
         let connection =
-            Handle::new(WinHttpConnect(session.0, &host, INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+            Handle::new(WinHttpConnect(session.0, &host, port, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
             w!("GET"),
@@ -76,7 +94,7 @@ fn request(host: &str, path: &str, agent: PCWSTR, most: usize) -> Result<Vec<u8>
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            flags,
         ))?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;

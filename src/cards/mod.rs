@@ -1,0 +1,405 @@
+//! Widgets that are drawn natively, described by Adaptive Cards. See docs/cards.md.
+//!
+//! For now each card is a window of its own, in its own process. A card says which data
+//! it needs, and only shows that: there's no code in it.
+
+mod card;
+mod expression;
+mod sources;
+mod value;
+mod view;
+
+use crate::canvas::*;
+use crate::glass::{Glass, GlassMaker};
+use crate::monitor::Monitor;
+use crate::render::DOCK_RADIUS;
+use crate::surface::Surface;
+use crate::{AnyResult, peek, settings};
+use card::{Align, Color, Element, Kind, Text};
+use sources::Source;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::SystemTime;
+use value::Value;
+use view::Painter;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+const CLASS: PCWSTR = w!("DriftglassCard");
+const READY_MADE: [(&str, &str); 2] =
+    [("system", include_str!("system.json")), ("usage", include_str!("usage.json"))];
+
+/// In DIPs.
+const PADDING: f32 = 14.0;
+/// Above the docks.
+const FIRST_GAP: (f32, f32) = (10.0, 80.0);
+const TICK_MS: u32 = 1000;
+
+/// From a background thread: there's something in `Card::arrivals`.
+const WM_ARRIVED: u32 = WM_APP + 1;
+
+struct Arrived {
+    /// Which version of the file asked for it.
+    version: usize,
+    source: String,
+    data: Value,
+}
+
+struct Card {
+    hwnd: HWND,
+    /// Not for ready-made ones.
+    file: Option<PathBuf>,
+    /// When the file was changed, if there is one. Nothing before the first look.
+    changed: Option<Option<SystemTime>>,
+    /// Goes up when the card is replaced, so that data for the old one is ignored.
+    version: usize,
+    card: Value,
+    sources: Vec<Source>,
+    arrivals: (Sender<Arrived>, Receiver<Arrived>),
+    /// What the sources gave, by their name.
+    data: Vec<(String, Value)>,
+    /// From the last time that the data could be filled in.
+    items: Vec<Element>,
+    /// What's wrong with the file as it is now, and with filling in the data.
+    file_error: Option<String>,
+    data_error: Option<String>,
+    glass: Option<(GlassMaker, Glass)>,
+    tint: u32,
+    painter: Painter,
+    target: Target,
+}
+
+thread_local! {
+    static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+}
+
+/// Not while it's already being used, because moving a window can call us again.
+fn with_card(work: impl FnOnce(&mut Card)) {
+    CARD.with(|card| {
+        if let Ok(mut card) = card.try_borrow_mut()
+            && let Some(card) = card.as_mut()
+        {
+            work(card);
+        }
+    });
+}
+
+/// Shows a ready-made card by its name, or one from a file.
+pub fn run(which: &str) -> AnyResult<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let ready_made = READY_MADE.iter().find(|(name, _)| *name == which).map(|(_, json)| *json);
+        let glass = settings::transparency_effects()
+            .then(|| GlassMaker::new().and_then(|maker| maker.make().map(|glass| (maker, glass))))
+            .and_then(Result::ok);
+        let instance = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let (left, bottom) = first_position()?;
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            CLASS,
+            w!("Driftglass card"),
+            WS_POPUP,
+            left,
+            bottom,
+            0,
+            0,
+            glass.as_ref().map(|(_, glass)| glass.hwnd()),
+            None,
+            Some(instance),
+            None,
+        )?;
+        peek::exempt(hwnd);
+
+        let factory = create_factory()?;
+        let mut card = Card {
+            hwnd,
+            file: ready_made.is_none().then(|| PathBuf::from(which)),
+            changed: None,
+            version: 0,
+            card: Value::Null,
+            sources: Vec::new(),
+            arrivals: channel(),
+            data: Vec::new(),
+            items: Vec::new(),
+            file_error: None,
+            data_error: None,
+            glass,
+            tint: settings::glass_tint(),
+            target: Target::new(&factory)?,
+            painter: Painter::new(factory)?,
+        };
+        if let Some(json) = ready_made {
+            card.load(json);
+        }
+        card.tick();
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        if let Some((_, glass)) = &card.glass {
+            glass.set_visible(true);
+        }
+        CARD.set(Some(card));
+        SetTimer(Some(hwnd), 1, TICK_MS, None);
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+        CARD.take();
+        Ok(())
+    }
+}
+
+/// The left and bottom of a new card, next to the ones that are already there.
+fn first_position() -> AnyResult<(i32, i32)> {
+    let mut cursor = POINT::default();
+    unsafe { GetCursorPos(&mut cursor) }?;
+    let monitor = Monitor::get(unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) })
+        .ok_or("Could not find the monitor.")?;
+    let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
+    let mut left = monitor.bounds.left + pixels(FIRST_GAP.0);
+    let mut other = None;
+    while let Ok(hwnd) = unsafe { FindWindowExW(None, other, CLASS, PCWSTR::null()) } {
+        let mut area = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut area) }.is_ok() {
+            left = left.max(area.right + pixels(FIRST_GAP.0));
+        }
+        other = Some(hwnd);
+    }
+    Ok((left, monitor.bounds.bottom - pixels(FIRST_GAP.1)))
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => with_card(Card::tick),
+        WM_ARRIVED => with_card(Card::arrived),
+        // It can be dragged by any part of it.
+        WM_NCHITTEST => return LRESULT(HTCAPTION as isize),
+        WM_NCLBUTTONDBLCLK => {}
+        WM_MOVE => with_card(Card::place_glass),
+        // Maybe on a monitor with another scale.
+        WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => with_card(Card::draw),
+        WM_DPICHANGED => {}
+        WM_NCRBUTTONUP => show_menu(hwnd),
+        WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+fn show_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let mut at = POINT::default();
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Close"));
+        let _ = GetCursorPos(&mut at);
+        let _ = SetForegroundWindow(hwnd); // or it wouldn't close with a click elsewhere
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, None, hwnd, None);
+        let _ = DestroyMenu(menu);
+        if chosen.as_bool() {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+impl Card {
+    /// Once a second: looks for changes to the file, and for data that's due.
+    fn tick(&mut self) {
+        let mut is_changed = self.items.is_empty();
+        if let Some(file) = &self.file {
+            let changed = file.metadata().and_then(|file| file.modified()).ok();
+            if self.changed != Some(changed) {
+                self.changed = Some(changed);
+                is_changed = true;
+                match std::fs::read_to_string(file) {
+                    Ok(json) => self.load(&json),
+                    Err(error) => self.file_error = Some(format!("The card can’t be read: {error}")),
+                }
+            }
+        }
+        for source in &mut self.sources {
+            let (hwnd, version, name) = (self.hwnd.0 as isize, self.version, source.name.clone());
+            let arrivals = self.arrivals.0.clone();
+            let send = move |data| {
+                let _ = arrivals.send(Arrived { version, source: name, data });
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
+            };
+            if let Some(data) = source.refresh(send) {
+                store(&mut self.data, &source.name, data);
+                is_changed = true;
+            }
+        }
+        if is_changed {
+            self.update();
+        }
+    }
+
+    /// Keeps showing the last version that worked if there's a mistake in this one.
+    fn load(&mut self, json: &str) {
+        if let Err(error) = self.try_load(json) {
+            self.file_error = Some(error);
+        }
+    }
+
+    fn try_load(&mut self, json: &str) -> Result<(), String> {
+        let card = Value::parse(json).ok_or("This isn’t valid JSON.")?;
+        card::check(card.get("body"))?;
+        let sources = sources::read(&card)?;
+        let asked = |card: &Value| card.get("driftglass").get("sources").clone();
+        // Then the data it already has is still right.
+        let is_same = asked(&card) == asked(&self.card);
+        let data = if is_same { self.data.clone() } else { Vec::new() };
+        card::build(&card, &Value::Object(data.clone()))?;
+        // Nothing was changed until here, so a mistake leaves the last version as it was.
+        if !is_same {
+            self.sources = sources;
+            self.version += 1;
+        }
+        (self.card, self.data, self.file_error) = (card, data, None);
+        Ok(())
+    }
+
+    fn arrived(&mut self) {
+        while let Ok(Arrived { version, source: name, data }) = self.arrivals.1.try_recv() {
+            if version == self.version
+                && let Some(source) = self.sources.iter_mut().find(|source| source.name == name)
+            {
+                source.arrived();
+                store(&mut self.data, &name, data);
+                self.update();
+            }
+        }
+    }
+
+    /// Fills in the data and draws it.
+    fn update(&mut self) {
+        if self.card != Value::Null {
+            match card::build(&self.card, &Value::Object(self.data.clone())) {
+                Ok(items) => (self.items, self.data_error) = (items, None),
+                Err(error) => self.data_error = Some(error),
+            }
+        }
+        self.draw();
+    }
+
+    fn draw(&mut self) {
+        let _ = self.try_draw();
+    }
+
+    fn try_draw(&mut self) -> AnyResult<()> {
+        let monitor = Monitor::get(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) })
+            .ok_or("Could not find the monitor.")?;
+        let (width, least) = match self.card.get("driftglass").get("size").text() {
+            "small" => (168.0, 168.0),
+            "large" => (352.0, 348.0),
+            _ => (352.0, 168.0),
+        };
+        let mut placed = Vec::new();
+        let inside = width - 2.0 * PADDING;
+        let mut bottom = self.painter.place(&self.items, (PADDING, PADDING), inside, &mut placed)?;
+        if let Some(error) = self.file_error.as_ref().or(self.data_error.as_ref()) {
+            let text = Text {
+                text: error.clone(),
+                size: 11.5,
+                bold: false,
+                subtle: false,
+                color: Color::Attention,
+                align: Align::Left,
+                wrap: true,
+            };
+            let error = [Element { spacing: 0.0, kind: Kind::Text(text) }];
+            let top = if self.items.is_empty() { bottom } else { bottom + 8.0 };
+            bottom = self.painter.place(&error, (PADDING, top), inside, &mut placed)?;
+        }
+
+        let scale = monitor.dpi as f32 / 96.0;
+        let screen = monitor.bounds;
+        let height = ((bottom + PADDING).max(least) * scale).ceil() as i32;
+        let height = height.min(screen.bottom - screen.top);
+        let surface = Surface::new((width * scale).round() as i32, height)?;
+        let whole = rect(0.0, 0.0, width, height as f32 / scale);
+        let tint = if self.glass.is_some() { glass_tint(self.tint) } else { SOLID_TINT };
+        self.target.paint(&surface, monitor.dpi as f32, |target| {
+            target.fill(whole, DOCK_RADIUS, &tint);
+            target.outline(whole, DOCK_RADIUS, &EDGE_LINE);
+            self.painter.paint(target, &placed);
+        })?;
+
+        // It grows upwards, so that it stays above the docks, and stays on the screen.
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut area) }?;
+        let left = area.left.min(screen.right - surface.width).max(screen.left);
+        let top = (area.bottom - height).min(screen.bottom - height).max(screen.top);
+        surface.present(self.hwnd, left, top, 1.0)?;
+        self.place_glass();
+        Ok(())
+    }
+
+    fn place_glass(&mut self) {
+        let mut area = RECT::default();
+        if let Some((_, glass)) = &mut self.glass
+            && unsafe { GetWindowRect(self.hwnd, &mut area) }.is_ok()
+        {
+            let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+            let scale = Monitor::get(monitor).map_or(1.0, |monitor| monitor.dpi as f32 / 96.0);
+            let _ = glass.place(area, DOCK_RADIUS * scale, 1.0);
+        }
+    }
+}
+
+fn store(all: &mut Vec<(String, Value)>, name: &str, data: Value) {
+    match all.iter_mut().find(|(other, _)| other == name) {
+        Some((_, old)) => *old = data,
+        None => all.push((name.to_string(), data)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready_made(name: &str) -> Value {
+        Value::parse(READY_MADE.iter().find(|(other, _)| *other == name).unwrap().1).unwrap()
+    }
+
+    #[test]
+    fn ready_made_cards_work_before_their_data() {
+        for (name, _) in READY_MADE {
+            let card = ready_made(name);
+            assert_eq!(sources::read(&card).map(|sources| sources.len()), Ok(1), "{name}");
+            assert!(!card::build(&card, &Value::Object(Vec::new())).unwrap().is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_usage_card_shows_what_the_reader_says() {
+        let show = |json: &str| {
+            let root = Value::object([("usage", Value::parse(json).unwrap())]);
+            format!("{:?}", card::build(&ready_made("usage"), &root).unwrap())
+        };
+        let shown = show(
+            r#"{"updatedAt":"2026-12-31T10:00:00.000Z",
+                "claude":{"status":"not-configured","short":null,"long":null},
+                "codex":{"status":"stale","short":{"usedPercent":91.6,"resetsAt":null},"long":null}}"#,
+        );
+        for text in ["Set up the Claude Code", "\"8% left\"", "Progress(0.916, Attention)", "two hours old"] {
+            assert!(shown.contains(text), "{text} in {shown}");
+        }
+        assert!(!shown.contains("Weekly") && !shown.contains("Resets"), "{shown}");
+        assert!(show(r#"{"error":"No answer"}"#).contains("isn’t running"));
+    }
+}
