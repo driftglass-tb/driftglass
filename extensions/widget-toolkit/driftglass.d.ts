@@ -128,6 +128,18 @@ declare module "driftglass" {
   /** Values from 0 to 1, the newest last. */
   export function graph(values: readonly number[], style?: Placed & { readonly color?: Color }): Element;
 
+  /** From `import sun from "./sun.png"`. */
+  export interface Image { readonly " image": true }
+  /** As large as it is, or `width` wide. */
+  export function image(source: Image, style?: Placed & { readonly width?: number; readonly align?: "left" | "center" | "right" }): Element;
+  /** Under each other, in a part that can be scrolled if it would be higher than `height`. */
+  export function scroll(
+    /** To remember how far it's scrolled. */
+    name: string,
+    options: Placed & { readonly height: number },
+    ...items: Item[]
+  ): Element;
+
   export function button(
     label: string,
     does: (() => void) | Action,
@@ -165,6 +177,7 @@ declare module "driftglass" {
       y: number,
       style?: { readonly fill?: Paint; readonly size?: number; readonly bold?: boolean; readonly align?: "left" | "center" | "right" },
     ): void;
+    image(source: Image, x: number, y: number, width: number, height: number): void;
   }
   /** Something to draw on. It's shown as wide as there's room for. */
   export function canvas(
@@ -203,6 +216,13 @@ declare module "driftglass" {
     readonly needs: N;
     readonly view: (needs: Given<N>) => Item;
   }): unknown;
+}
+
+/** An image next to `widget.ts`, which becomes part of the widget. */
+declare module "*.png" {
+  import type { Image } from "driftglass";
+  const image: Image;
+  export default image;
 }
 
 // These give `any` in plain TypeScript.

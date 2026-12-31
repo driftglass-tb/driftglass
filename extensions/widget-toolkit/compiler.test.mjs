@@ -154,6 +154,42 @@ test('other files are part of it, but not from outside', () => {
   }
 });
 
+const dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const withImage = (from = './a.png', more = '') => ({
+  'widget.ts': `import { image, scroll, widget } from "driftglass";\nimport dot from "${from}";\n${more}
+export default widget({ id: "a", title: "A", description: "A", version: "1.0", size: "small", needs: {}, view: () => scroll("all", { height: 50 }, image(dot, { width: 5 })) });`,
+});
+
+test('images become part of it', () => {
+  const { errors, files } = make({ ...withImage('./parts/a.png', 'import { again } from "./parts/b"; export const c = again;'), 'parts/a.png': dot, 'parts/b.ts': 'import again from "./a.png"; export { again };' });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(JSON.parse(files['widget.json']).images, { 'parts/a.png': dot.toString('base64') });
+  assert.equal(files['widget.js'].match(/image: "parts\/a.png"/g).length, 1);
+  assert.equal(JSON.parse(make(simple()).files['widget.json']).images, undefined);
+  const large = Buffer.from(dot);
+  large.writeUInt32BE(4000, 16);
+  large.writeUInt32BE(4000, 20);
+  for (const [from, image, message] of [
+    ['./b.png', dot, /no such image/],
+    ['../a.png', dot, /no such image/],
+    ['a.png', dot, /no such image/],
+    ['./a.png', Buffer.from('<svg/>'), /isn’t a PNG/],
+    ['./a.png', Buffer.concat([dot, Buffer.alloc(500 << 10)]), /up to 500 KB/],
+    ['./a.png', large, /million pixels/],
+    ['./a.jpg', dot, /Cannot find module/],
+  ]) {
+    assert.match(make({ ...withImage(from), 'a.png': image }).errors.join('\n'), message, from);
+  }
+  const outside = mkdtempSync(join(tmpdir(), 'driftglass-outside-'));
+  writeFileSync(join(outside, 'a.png'), dot);
+  try {
+    const linked = make(withImage('./parts/a.png'), folder => symlinkSync(outside, join(folder, 'parts'), 'junction'));
+    assert.match(linked.errors.join('\n'), /no such image/);
+  } finally {
+    rmSync(outside, { recursive: true });
+  }
+});
+
 test('a few constants cannot take forever', () => {
   const chain = Array.from({ length: 60 }, (_, n) => `const s${n + 1} = object({ a: s${n}, b: s${n} });`).join(' ');
   const parts = last => ({ before: `const s0 = string; ${chain}`, needs: `data: f.json("{home}/a.json", ${last})`, view: '({ data }) => show(data, () => text("a"))' });

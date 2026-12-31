@@ -1,6 +1,6 @@
 //! Choices that are remembered between runs, stored in the registry.
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, LPARAM, WPARAM};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_B,
@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\Driftglass");
 /// Windows' own colour settings.
@@ -31,6 +31,8 @@ const NO_FULLSCREEN_TIME: PCWSTR = w!("HideTimeInFullscreen");
 const ORIGINAL_AUTO_HIDE: PCWSTR = w!("OriginalAutoHide");
 const PINS: PCWSTR = w!("PinnedApps");
 const NATIVE_UNPINS: PCWSTR = w!("UnpinnedNativeApps");
+/// Has a value for each widget that's open, so that they don't write over each other.
+const WIDGETS: PCWSTR = w!("Software\\Driftglass\\OpenWidgets");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
@@ -192,6 +194,45 @@ pub fn save_timer_position(x: i32, y: i32) {
     write(TIMER_Y, y as u32);
 }
 
+/// The widgets that are open, or were when Windows ended, with their left and bottom in pixels.
+pub fn open_widgets() -> Vec<(String, (i32, i32))> {
+    let mut all = Vec::new();
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, WIDGETS, None, KEY_READ, &mut key).is_err() {
+            return all;
+        }
+        for index in 0.. {
+            let mut name = [0u16; 512];
+            let (mut length, mut kind) = (name.len() as u32, 0);
+            let (mut at, mut size) = ([0u8; 8], 8);
+            let text = Some(windows::core::PWSTR(name.as_mut_ptr()));
+            let read = RegEnumValueW(key, index, text, &mut length, None, Some(&mut kind), Some(at.as_mut_ptr()), Some(&mut size));
+            if read == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if read.is_ok() && kind == REG_QWORD.0 && size == 8 {
+                let at = u64::from_le_bytes(at);
+                all.push((String::from_utf16_lossy(&name[..length as usize]), ((at >> 32) as i32, at as i32)));
+            } else if read.is_err() && read != ERROR_MORE_DATA {
+                break;
+            }
+        }
+        let _ = RegCloseKey(key);
+    }
+    all
+}
+
+pub fn save_open_widget(which: &str, (left, bottom): (i32, i32)) {
+    let at = (left as u32 as u64) << 32 | bottom as u32 as u64;
+    let data = Some((&raw const at).cast());
+    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, WIDGETS, &HSTRING::from(which), REG_QWORD.0, data, 8) };
+}
+
+pub fn forget_open_widget(which: &str) {
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, WIDGETS, &HSTRING::from(which)) };
+}
+
 /// Apps kept on the taskbar when they have no open windows.
 pub fn pinned_apps() -> Vec<String> {
     read_string_list(PINS)
@@ -277,6 +318,18 @@ fn write_to(key: PCWSTR, name: PCWSTR, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_where_widgets_are() {
+        let which = format!("widget:test-{}", std::process::id());
+        let mine = || open_widgets().into_iter().find(|(name, _)| *name == which).map(|(_, at)| at);
+        for at in [(10, 1000), (-1910, -5)] {
+            save_open_widget(&which, at);
+            assert_eq!(mine(), Some(at));
+        }
+        forget_open_widget(&which);
+        assert_eq!(mine(), None);
+    }
 
     #[test]
     fn hotkeys_need_a_modifier_and_an_ordinary_key() {

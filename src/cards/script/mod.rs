@@ -6,6 +6,7 @@
 
 pub mod files;
 mod grants;
+pub mod images;
 pub mod installed;
 pub mod sandbox;
 pub mod saved;
@@ -29,7 +30,8 @@ pub const MANIFEST: &str = "widget.json";
 pub const SCRIPT: &str = "widget.js";
 pub const SIGNATURE: &str = "widget.sig";
 const FORMAT: f64 = 1.0;
-const LARGEST_MANIFEST: usize = 256 << 10;
+/// With the images in it.
+const LARGEST_MANIFEST: usize = 1 << 20;
 pub const MOST_NEEDS: usize = 32;
 
 /// Something that a widget needs.

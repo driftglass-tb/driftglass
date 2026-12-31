@@ -3,7 +3,7 @@
 A widget is written in TypeScript. It says what it needs, gets exactly that, and says what to show.
 Driftglass does the rest: getting the data, drawing, and the window.
 
-This needs a version of Driftglass after 0.6.0. Why it works this way is in [the design](widget-platform.md).
+This needs Driftglass 0.7.0 or newer. Why it works this way is in [the design](widget-platform.md).
 
 ## Start
 
@@ -111,7 +111,7 @@ hyphens, and can't change later, because settings and what's stored belong to it
   It works in `headers` too. Web data and files are fetched every 60 seconds, or `every`, but never faster than 5.
 - **Paths** start with `{home}`, `{appdata}` or `{localappdata}`, and have `/` between folders. For `files.newest`
   they can have `{year}`, `{month}` and `{day}`, and a `*` in the name of the file, after at least one folder.
-- **Not possible:** sending data, `http://`, this PC or the local network, starting programs, writing files.
+- **Not possible:** sending data, showing images from the web, `http://`, this PC or the local network, starting programs, writing files.
 
 ## Shapes
 
@@ -134,10 +134,21 @@ once it's there. After a change of the settings in an address, it's loading agai
 | `bar(value, { max, color })`, `graph(values, { color })` | |
 | `button(label, does, { primary, wide })` | `does` is a function, or comes from `link`, `links` or `copy` |
 | `input(name, { value, hint, onChange, onEnter })` | One line of text |
+| `image(source, { width, align })` | A `.png` file of yours. As large as it is, without a `width` |
+| `scroll(name, { height }, …)` | Under each other, and it scrolls if that's higher than `height` |
 | `canvas({ width, height, onPress, onMove, onKey }, draw)` | For drawing anything |
 
 All of them can have a `gap` above. `null` and `false` are left out, so `isLate && text("Late")` works. `timeOf(ms)`
 and `dateOf(ms)` are texts in the user's own format.
+
+Images are next to `widget.ts`, and become part of the widget. They look best at twice the size that they're shown
+at. All of them together can be 500 KB, and 4 million pixels.
+
+```ts
+import sun from "./images/sun.png";
+// …
+view: () => image(sun, { width: 48 }),
+```
 
 The view is made again when there's new data, and after every click or key. To remember something until the widget
 closes, use a variable outside the view. After that, use `storage`. Its `set` can be called in the view too, and doesn't
@@ -166,6 +177,7 @@ g.arc(x, y, radius, from, to, { stroke }); // in degrees, clockwise from the top
 g.line(x1, y1, x2, y2, { stroke, width });
 g.path([[x, y], [x, y]], { stroke, fill, closed });
 g.text(content, x, y, { size, bold, align, fill }); // y is the middle of its height
+g.image(source, x, y, width, height);
 ```
 
 Colors are `accent`, `text`, `subtle`, `good`, `warning`, `attention`, or such as `#ff8800`. Outside a canvas it's `accent`,

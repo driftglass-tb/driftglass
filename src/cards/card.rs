@@ -64,6 +64,10 @@ pub enum Kind {
     Button { text: String, does: Action, primary: bool, wide: bool },
     Input(Input),
     Canvas(Canvas),
+    /// Its name in the package, and how wide it's shown.
+    Image { name: String, width: Option<f32>, align: Align },
+    /// At most this high. The name is to remember how far it was scrolled.
+    Scroll { name: String, height: f32, items: Vec<Element> },
 }
 
 /// What a click does. Nothing happens without one.
@@ -124,16 +128,25 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
     let elements = elements(&body, "body")?;
     // There's nothing that they could do.
     if has_controls(&elements) {
-        return Err("Only widgets with a script can have buttons, inputs and canvases.".into());
+        return Err("Only widgets with a script can have buttons, inputs, images and such.".into());
     }
     Ok(elements)
 }
 
 fn has_controls(elements: &[Element]) -> bool {
     elements.iter().any(|element| match &element.kind {
-        Kind::Button { .. } | Kind::Input(_) | Kind::Canvas(_) => true,
+        Kind::Button { .. } | Kind::Input(_) | Kind::Canvas(_) | Kind::Image { .. } | Kind::Scroll { .. } => true,
         Kind::Container { items, .. } => has_controls(items),
         Kind::Columns(columns) => columns.iter().any(|(_, items)| has_controls(items)),
+        _ => false,
+    })
+}
+
+fn has_scroll(elements: &[Element]) -> bool {
+    elements.iter().any(|element| match &element.kind {
+        Kind::Scroll { .. } => true,
+        Kind::Container { items, .. } => has_scroll(items),
+        Kind::Columns(columns) => columns.iter().any(|(_, items)| has_scroll(items)),
         _ => false,
     })
 }
@@ -292,6 +305,21 @@ fn element(item: &Value) -> Result<Element, String> {
             let (press, moves, key) = (number("press"), number("move"), number("key"));
             Kind::Canvas(Canvas { width, height, shapes, press, moves, key })
         }
+        "Driftglass.Image" => Kind::Image {
+            name: item.get("source").text().into(),
+            width: number("width").map(|width| width.clamp(1.0, 4000.0) as f32),
+            align: align(item.get("horizontalAlignment")),
+        },
+        "Driftglass.Scroll" => {
+            let (name, items) = (item.get("name").text().to_string(), elements(item, "items")?);
+            let Some(height) = number("height").filter(|height| (20.0..=2000.0).contains(height)) else {
+                return Err("What scrolls needs a height, from 20 to 2000.".into());
+            };
+            if name.is_empty() || has_scroll(&items) {
+                return Err("What scrolls needs a name, and can’t be in something else that does.".into());
+            }
+            Kind::Scroll { name, height: height as f32, items }
+        }
         other => return Err(format!("“{other}” isn’t supported in cards.")),
     };
     let spacing = match item.get("spacing").text().to_ascii_lowercase().as_str() {
@@ -419,10 +447,21 @@ mod tests {
                 Kind::Container { items, .. } => texts(items),
                 Kind::Columns(columns) => columns.iter().flat_map(|(_, items)| texts(items)).collect(),
                 Kind::Progress(part, _) => vec![format!("[{part}]")],
-                Kind::Button { .. } | Kind::Input(_) | Kind::Canvas(_) => unreachable!(),
                 Kind::Graph(values, _) => vec![format!("{values:?}")],
+                _ => unreachable!(),
             })
             .collect()
+    }
+    #[test]
+    fn scrolled_parts_are_not_in_each_other() {
+        let view = |view: &str| from_view(&Value::parse(&format!(r#"{{"view":[{view}]}}"#)).unwrap());
+        let scroll = |height: u32, items: &str| format!(r#"{{"type":"Driftglass.Scroll","name":"a","height":{height},"items":[{items}]}}"#);
+        assert!(view(&scroll(50, r#"{"type":"TextBlock","text":"a"}"#)).is_ok());
+        assert!(view(&scroll(5, "")).is_err());
+        let inner = format!(r#"{{"type":"Container","items":[{}]}}"#, scroll(50, ""));
+        assert!(view(&scroll(50, &inner)).is_err());
+        let card = format!(r#"{{"type":"AdaptiveCard","body":[{}]}}"#, scroll(50, ""));
+        assert!(build(&Value::parse(&card).unwrap(), &Value::Null).is_err(), "only with a script");
     }
     fn body(body: &str, data: &str) -> Result<Vec<Element>, String> {
         let card = Value::parse(&format!(r#"{{"type":"AdaptiveCard","body":{body}}}"#)).unwrap();

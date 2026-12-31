@@ -79,6 +79,7 @@ fn main() {
                 show_error(&error.to_string());
             }
         }
+        ["--card", card, cards::AGAIN] => cards::run_again(card),
         // The script of a widget, which `--card` starts in a sandbox.
         ["--script"] => cards::script::worker::run(),
         // For the toolkit: signs what it built, for this PC only.
@@ -143,6 +144,9 @@ fn run(updated: bool) -> AnyResult<()> {
     tray::start();
     weather::start();
     start::start();
+    if let Ok(exe) = std::env::current_exe() {
+        cards::reopen(&exe);
+    }
     if updated {
         panel::open_settings(); // where it was started, and which now shows the new version
     }

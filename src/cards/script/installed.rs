@@ -303,6 +303,7 @@ pub fn remove(name: &str) -> Result<(), String> {
     let widget = widget.filter(|_| !is_elsewhere);
     close(name)?;
     catalog::recycle(&folder)?;
+    crate::settings::forget_open_widget(&format!("{}{name}", super::super::WIDGET));
     Remembered::change(|now| now.forget(name, widget.as_deref()))?;
     if let Some(widget) = widget {
         let own = trust::private_name(&widget);

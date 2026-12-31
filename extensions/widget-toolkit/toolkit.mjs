@@ -47,6 +47,11 @@ function build(folder) {
     console.log(signed.error ? `Driftglass can’t be started: ${exe}` : `It couldn’t be signed. ${signed.stderr}`);
     return false;
   }
+  // An older one doesn't know what was asked, and says that it went well.
+  if (!existsSync(join(into, 'widget.sig'))) {
+    console.log('Widgets need Driftglass 0.7.0 or newer. Update it in its settings, under General.');
+    return false;
+  }
   console.log(`${new Date().toLocaleTimeString()} Built ${basename(folder)}`);
   return true;
 }
@@ -91,7 +96,7 @@ async function tryOut(folder) {
   console.log('Save a file to see it change. Close the widget to stop.');
   let waiting;
   watch(folder, { recursive: true }, (_, name) => {
-    if (!name || !/\.ts$/.test(name) || name === types) return;
+    if (!name || !/\.(ts|png)$/.test(name) || name === types) return;
     clearTimeout(waiting); // editors can save in more than one step
     waiting = setTimeout(again, 100);
   });

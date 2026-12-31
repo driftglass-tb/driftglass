@@ -56,6 +56,9 @@ pub const WIDGET: &str = "widget:";
 /// Before the folder of one that's somewhere else, for whoever is making it.
 pub const SCRIPT: &str = "script:";
 
+/// After the name of one that was open before.
+pub const AGAIN: &str = "--again";
+
 /// In DIPs.
 const PADDING: f32 = 14.0;
 /// Above the docks.
@@ -135,6 +138,8 @@ struct Card {
     /// What's on the screen, and how it's used.
     placed: Vec<Placed>,
     usage: Use,
+    /// How far each scrolled part is, by its name.
+    scrolled: HashMap<String, f32>,
     /// What the inputs started with, to notice another value.
     given: HashMap<String, String>,
     /// The first half of a character that's being typed.
@@ -163,9 +168,14 @@ fn with_card(work: impl FnOnce(&mut Card)) {
     });
 }
 
+/// Whether it's one from the widgets panel. Those come back after a restart.
+fn is_from_panel(which: &str) -> bool {
+    which.starts_with(EXTENSION) || which.starts_with(WIDGET)
+}
+
 /// Shows the card of an extension, in a process of its own.
 pub fn open(which: &str) -> Result<(), String> {
-    if !which.starts_with(EXTENSION) && !which.starts_with(WIDGET) {
+    if !is_from_panel(which) {
         return Err("Unknown widget.".into());
     }
     let exe = std::env::current_exe();
@@ -175,8 +185,33 @@ pub fn open(which: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows the widgets again that were open when Windows ended.
+pub fn reopen(exe: &Path) {
+    for (which, _) in settings::open_widgets() {
+        let _ = Command::new(exe).args(["--card", &which, AGAIN]).spawn();
+    }
+}
+
+/// One of those. It doesn't take focus, and one that's gone since then isn't an error.
+pub fn run_again(which: &str) {
+    let is_open = || unsafe { FindWindowW(CLASS, &HSTRING::from(which)) }.is_ok();
+    let at = settings::open_widgets().into_iter().find(|(other, _)| other == which).map(|(_, at)| at);
+    if let Some(at) = at
+        && is_from_panel(which)
+        && !is_open()
+        && show(which, Some(at)).is_err()
+    {
+        settings::forget_open_widget(which);
+    }
+}
+
 /// Shows a ready-made card by its name, one of an extension, or one from a file.
 pub fn run(which: &str) -> AnyResult<()> {
+    show(which, None)
+}
+
+/// `at` is its left and bottom, if it's one that was open before.
+fn show(which: &str, at: Option<(i32, i32)>) -> AnyResult<()> {
     unsafe {
         let title = HSTRING::from(which);
         if let Ok(open) = FindWindowW(CLASS, &title) {
@@ -208,16 +243,19 @@ pub fn run(which: &str) -> AnyResult<()> {
             lpszClassName: CLASS,
             ..Default::default()
         });
-        let (left, bottom) = first_position()?;
+        let (left, bottom) = match at {
+            Some(at) => at,
+            None => first_position()?,
+        };
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             CLASS,
             &title,
             WS_POPUP,
             left,
-            bottom,
-            0,
-            0,
+            bottom - 1,
+            1, // so that it's on one monitor, also at the very bottom of that
+            1,
             glass.as_ref().map(|(_, glass)| glass.hwnd()),
             None,
             Some(instance),
@@ -255,6 +293,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             settings_error: None,
             placed: Vec::new(),
             usage: Use::default(),
+            scrolled: HashMap::new(),
             given: HashMap::new(),
             half: None,
             file_error: None,
@@ -268,7 +307,8 @@ pub fn run(which: &str) -> AnyResult<()> {
             card.load(json);
         }
         card.tick();
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, if at.is_some() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        remember_place(hwnd);
         if let Some((_, glass)) = &card.glass {
             glass.set_visible(true);
         }
@@ -283,7 +323,21 @@ pub fn run(which: &str) -> AnyResult<()> {
         if let Some(mut card) = CARD.take() {
             card.save();
         }
+        // Someone closed it. When Windows ends, it doesn't get here.
+        if is_from_panel(which) {
+            settings::forget_open_widget(which);
+        }
         Ok(())
+    }
+}
+
+/// For after a restart. Its bottom, because it grows upwards.
+fn remember_place(hwnd: HWND) {
+    let (mut area, mut title) = (RECT::default(), [0u16; 512]);
+    let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+    let which = String::from_utf16_lossy(&title[..length]);
+    if is_from_panel(&which) && unsafe { GetWindowRect(hwnd, &mut area) }.is_ok() {
+        settings::save_open_widget(&which, (area.left, area.bottom));
     }
 }
 
@@ -338,6 +392,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return LRESULT(if over { HTCLIENT } else { HTCAPTION } as isize);
         }
         WM_MOUSEMOVE => with_card(|card| card.mouse_moved(point(lp), wp.0 & MK_LBUTTON.0 as usize != 0)),
+        // This one has a place on the screen, and not in the window.
+        WM_MOUSEWHEEL => with_card(|card| card.wheel(point(lp), (wp.0 >> 16) as i16)),
         WM_MOUSELEAVE => with_card(Card::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
@@ -353,7 +409,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_NCLBUTTONDBLCLK => {}
         WM_MOVE => with_card(Card::place_glass),
         // Maybe on a monitor with another scale.
-        WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => with_card(Card::draw),
+        WM_EXITSIZEMOVE => {
+            with_card(Card::draw);
+            remember_place(hwnd);
+        }
+        WM_DISPLAYCHANGE => with_card(Card::draw),
         WM_DPICHANGED => {}
         WM_NCRBUTTONUP | WM_RBUTTONUP => show_menu(hwnd),
         WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -550,6 +610,8 @@ impl Card {
         }
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
+        let pictures = script::images::read(manifest.get("images"))?;
+        self.painter.set_images(&self.target, pictures).map_err(|error| error.message())?;
         // Every widget its own, so that they can't reach each other.
         let name = &origin.private_name();
         self.save();
@@ -682,11 +744,12 @@ impl Card {
             "large" => (352.0, 348.0),
             _ => (352.0, 168.0),
         };
+        self.painter.lowest = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - PADDING;
         let mut placed = Vec::new();
         let inside = width - 2.0 * PADDING;
         let ours = if self.is_asking {
             // As many as fit, so that the buttons are always there.
-            let most = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - 2.0 * PADDING;
+            let most = self.painter.lowest - PADDING;
             self.ask_count = LINES;
             loop {
                 let view = self.ask_view();
@@ -717,6 +780,7 @@ impl Card {
             bottom = self.painter.place(&error, (PADDING, top), inside, &mut placed)?;
         }
 
+        view::scroll(&mut placed, &self.scrolled);
         self.show_controls(placed);
         let scale = monitor.dpi as f32 / 96.0;
         let screen = monitor.bounds;

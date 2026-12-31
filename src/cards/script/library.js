@@ -90,6 +90,23 @@ const later = (does) => {
   return count;
 };
 
+/** `source` is an import of a `.png` file. */
+export const image = (source, { width, align, gap } = {}) => ({
+  type: "Driftglass.Image",
+  source: source.image,
+  width,
+  horizontalAlignment: align,
+  spacing: gap,
+});
+/** Under each other, in a part that can be scrolled if it would be higher than `height`. */
+export const scroll = (name, { height, gap }, ...all) => ({
+  type: "Driftglass.Scroll",
+  name,
+  height,
+  items: items(all),
+  spacing: gap,
+});
+
 /** `does` is a function, or something from `link`, `links` or `copy`. */
 export const button = (label, does, { primary, wide, gap } = {}) => ({
   type: "Driftglass.Button",
@@ -123,6 +140,7 @@ export const canvas = ({ width = 324, height, onPress, onMove, onKey, gap }, dra
     line: (x1, y1, x2, y2, style = {}) => add("path", [x1, y1, x2, y2], { stroke: "text", ...style }),
     path: (points, style = {}) => add("path", points.flat(), style),
     text: (content, x, y, style = {}) => add("text", String(content), x, y, style),
+    image: (source, x, y, w, h) => add("image", source.image, x, y, w, h, {}),
   });
   return {
     type: "Driftglass.Canvas",

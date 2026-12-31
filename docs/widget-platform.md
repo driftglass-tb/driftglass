@@ -1,7 +1,7 @@
 # Widget platform
 
 How widgets with code work, and why. They're written in TypeScript, and get exactly what they say they need.
-[Making widgets](widgets.md) is how to make one. This is for versions after 0.6.0. The other kinds are in
+[Making widgets](widgets.md) is how to make one. This is for 0.7.0 and newer. The other kinds are in
 [Native cards](cards.md) and [Writing extensions](extensions.md).
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
@@ -111,7 +111,10 @@ Details that matter:
   browser. A widget never reads the clipboard.
 - **Web:** `https://` only, at most every 5 seconds and 1 MB. No cookies or Windows sign-in. Redirects aren't
   followed. The address that it really connects to can't be this PC or on the local network, whether
-  `needs` has a name or a number. That also means that it doesn't use a proxy.
+  `needs` has a name or a number.
+- **With a proxy** in Windows' settings, that one connects, so we can't see where to. Then what we find for the
+  name can't be on the local network. A proxy could still find something else, and connect to that. But without a
+  certificate for the same name, nothing is sent to it or comes back. Proxies that want a sign-in don't work.
 - **Settings** are ours: right-click a widget to fill them in. A widget can read them, but not change them.
   Secrets are encrypted by Windows for this user.
 - **Files:** only JSON, only reading, and only below `{home}`, `{appdata}` or `{localappdata}`, on a drive of
@@ -138,8 +141,11 @@ TypeScript with everything strict, and without the ways around it:
 **These rules help developers. Users don't depend on them**, because a compiler has mistakes that someone
 could use. What protects users is the next part.
 
-The view has the elements that cards have, plus buttons, inputs, and `canvas` for drawing freely. Scrolling,
-images from the package and an HTML-like way of writing can be added later.
+The view has the elements that cards have, plus buttons, inputs, images, scrolling, and `canvas` for drawing
+freely. An HTML-like way of writing can be added later.
+
+Images are PNG files, and are in `widget.json`, so they're signed with the rest. The script only has their names.
+Driftglass reads them with a decoder in safe Rust, and with limits on their size, because they come from others too.
 
 ## Running it
 
