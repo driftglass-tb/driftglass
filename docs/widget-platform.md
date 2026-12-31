@@ -1,0 +1,275 @@
+# Widget platform: the plan
+
+**None of this exists yet.** It's the plan for widgets that people write as code, and that get exactly
+what they say they need. What works today is in [Native cards](cards.md) and
+[Writing extensions](extensions.md).
+
+- **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
+- **A widget lists what it needs.** Driftglass gets those things for it. There's no way to ask for more.
+- **Users** get a small, signed package. They don't need the toolkit, Node.js or WebView2 for it.
+- **The catalog** has the widgets that someone reviewed. Other signed ones work too, after a warning.
+
+## An example
+
+The usage widget for Claude Code and Codex, which runs a Node.js program today:
+
+```ts
+import { bar, clock, column, either, files, literal, maybe, object, percent, show, text, time, title, widget } from "driftglass";
+
+const Limit = object({ used_percent: percent, resets_at: maybe(time) });
+const ClaudeLimit = object({ used_percentage: percent, resets_at: maybe(time) });
+const Codex = maybe(literal("codex"));
+
+const Claude = object({
+  rate_limits: object({ five_hour: maybe(ClaudeLimit), seven_day: maybe(ClaudeLimit) }),
+});
+// Sessions with other providers have empty limits. Those don't match, so they're skipped.
+const Session = object({
+  timestamp: time,
+  payload: object({
+    type: literal("token_count"),
+    rate_limits: either(
+      object({ limit_id: Codex, primary: Limit, secondary: maybe(Limit) }),
+      object({ limit_id: Codex, primary: maybe(Limit), secondary: Limit }),
+    ),
+  }),
+});
+
+export default widget({
+  title: "AI usage limits",
+  size: "wide",
+  needs: {
+    now: clock({ every: 30 }),
+    claude: files.json("{home}/.claude/usage-cache.json", Claude, { every: 30 }),
+    codex: files.newest("{home}/.codex/sessions/{year}/{month}/{day}/rollout-*.jsonl", Session, {
+      by: "timestamp",
+      days: 14,
+      every: 30,
+    }),
+  },
+  view: ({ now, claude, codex }) => {
+    const limit = (name: string, used: number, resets: number | null) =>
+      resets !== null && resets <= now
+        ? text(`${name}: reset`)
+        : column(text(`${name}: ${Math.round(used)}%`), bar(used, { max: 100 }));
+
+    return column(
+      title("Claude Code"),
+      show(claude, ({ rate_limits: { five_hour, seven_day } }) => [
+        five_hour && limit("5-hour limit", five_hour.used_percentage, five_hour.resets_at),
+        seven_day && limit("Weekly limit", seven_day.used_percentage, seven_day.resets_at),
+      ]),
+      title("Codex"),
+      show(codex, ({ payload: { rate_limits: { primary, secondary } } }) => [
+        primary && limit("5-hour limit", primary.used_percent, primary.resets_at),
+        secondary && limit("Weekly limit", secondary.used_percent, secondary.resets_at),
+      ]),
+    );
+  },
+});
+```
+
+`show` handles data that's still loading or that failed. Reading a value without checking for those is a
+type error. The real one also has to say when data is old, and to look at how long each Codex limit lasts.
+
+This replaces the reader, not the status line script that writes `usage-cache.json`. That script
+changes the settings of Claude Code, so it stays in an extension with full access.
+
+## What a widget can need
+
+This list is the whole platform. Anything that isn't on it can't be done.
+
+| Need | Gives the widget | What the user is told |
+|---|---|---|
+| `clock` | The time, every so often | Nothing |
+| `system.cpu`, `.memory`, `.disks` | Those numbers | Sees how busy your PC is |
+| `http.get(address, shape)` | The fields in `shape` | Gets data from api.example.com |
+| `files.json(path, shape)` | The fields in `shape` | Reads .claude\usage-cache.json in your user folder |
+| `files.newest(pattern, shape)` | The newest record that matches, from files with JSON on each line | Reads files in .codex\sessions in your user folder |
+| `setting.text`, `.number`, `.choice`, `.toggle` | What the user filled in | Shown as settings |
+| `setting.secret` | **Nothing.** Only an `http.get` can use it | Asks for a key, and sends it to api.example.com |
+| `storage(shape)` | Up to 100 KB of its own | Nothing |
+| `link(address)` | An action for a button | Opens example.com when you click |
+| `links(site)` | The same, for any address on that site | Opens pages on example.com when you click |
+| `copy` | An action for a button | Copies text when you click |
+
+Details that matter:
+
+- **Everything is fixed when it's built.** Addresses, paths and shapes are constants. `http.get` can have
+  holes for settings, such as `?city={city}` or a header with a secret, and Driftglass fills and escapes
+  those. The site can't have holes. The script never makes a request itself, so **it can't put what it read
+  from a file into one**.
+- **Only the fields in the shape arrive.** Codex sessions have whole conversations in them. This widget
+  gets percentages and times. A shape can't say "anything", and the fields are listed under **Details**.
+- **Actions belong to a button.** The script says what a button does, and Driftglass does it after a real
+  click. It can't open a link or copy by itself, and never reads the clipboard.
+- **Web:** `https://` only, at most every 5 seconds and 1 MB. No cookies or Windows sign-in, and a redirect
+  to another site fails.
+- **Files:** only JSON, only reading, and only below a named folder: `{home}`, `{appdata}` or
+  `{localappdata}`. The first folder below it can't have a `*`. Links and junctions that lead out of the
+  folder are refused, by checking the file that was really opened.
+
+Not at first: sending data, programs on this PC (`127.0.0.1`), images from the web, sound, writing files,
+and password boxes. Starting programs will never be on the list.
+
+## The language
+
+TypeScript with everything strict, and without the ways around it:
+
+- No `any`, casts (other than `as const`), `!`, `@ts-ignore`, `eval`, `new Function` or `import()`.
+- Imports are only from `driftglass` and the widget's own files. There are no npm packages at first.
+- `needs` is read from the source without running it, so it has to be written out with constants.
+- Using something that isn't in `needs` is an error. So is needing something that isn't used.
+
+**These rules help developers. They don't protect users**, because someone can write a package without
+our compiler. What protects users is the next part.
+
+The view has the elements that cards have, plus buttons, inputs, scrolling, images from the package, and
+`canvas` for drawing freely. An HTML-like way of writing can be added later, with the same result.
+
+## Running it
+
+```
+driftglass.exe, one for each widget        the same exe, locked down
+┌──────────────────────────────┐  needs   ┌────────────────────────┐
+│ checks the package           │ ───────▶ │ QuickJS                │
+│ gets what's in `needs`       │          │ no files, web, windows │
+│ draws, and handles clicks    │ ◀─────── │ or other programs      │
+└──────────────────────────────┘   view   └────────────────────────┘
+```
+
+- The script runs in a process of its own, in an AppContainer without any capabilities, that can't
+  start others. If someone breaks out of QuickJS, they're still in there.
+- All it can do is send a view, and get data and clicks. Driftglass treats what it sends as hostile:
+  checked, and limited in size.
+- The list of needs comes from the signed package. The script can't send or change one.
+- To start with: 64 MB of memory, 1 second for each event, 500 elements, and 5000 shapes on a canvas. One
+  that goes over is stopped, and its window says so. Nothing runs while it's hidden, other than fetching.
+
+## The package
+
+It's a folder, like every extension:
+
+| File | |
+|---|---|
+| `extension.json` | Name, description, version, author, icon, and the widget. Made by the compiler |
+| `widget.json` | The format and compiler version, `id`, publisher, repository and commit, `needs`, and the SHA-256 of every other file |
+| `widget.js` | The code, as text. Not bytecode, which QuickJS doesn't check |
+| `widget.sig` | Which key, and the signature of the exact bytes of `widget.json` |
+
+- The signature is ECDSA P-256 with SHA-256, which Windows can check without another library.
+- Driftglass reads the files once, checks those bytes, and runs those same bytes. It does so every time a
+  widget starts. Files that aren't in the list are never used.
+- If `extension.json` was changed, for example to add a command, the widget is blocked.
+- A widget **is** its publisher and `id`, not its folder. The publisher is the number of a GitHub account,
+  because names can be given up and taken by someone else. Approval, settings and storage belong to that.
+
+## Who is trusted
+
+| | On the PC that built it | Everywhere else |
+|---|---|---|
+| Your own build | Runs, marked **Development** | Blocked |
+| In the catalog | Runs after showing its needs | The same |
+| Signed, not in the catalog | Runs after a warning | The same |
+| Not signed, or changed | Blocked | Blocked |
+
+**No level gives more access.** The needs are enforced the same way for all of them.
+
+- **Your own builds** are signed with a key that the toolkit makes on that PC, in Windows' own key store,
+  from which it can't be exported. There's no developer mode, because a scam could tell people to turn it on.
+- **Signed** means: our compiler built this from that public source, and nobody changed it. It doesn't mean
+  that anyone looked at it.
+- **In the catalog** means that someone did.
+
+For one that isn't in the catalog:
+
+> **Nobody at Driftglass has reviewed this widget**
+> By example-dev on GitHub. It reads files in .codex\sessions in your user folder, and opens pages on
+> example.com when you click.
+>
+> It could put what it reads in a link that you click.
+
+The last line is for widgets with both a file and `links`, the one way left to send something out.
+These texts come from `needs`. The publisher can't change them.
+
+**Updates:** if a new version needs something that wasn't approved, such as another site, folder or
+field, that's shown before it's installed. Saying no keeps the version that's there. If the files were
+replaced by hand, the widget is off until someone agrees. Needing less never asks.
+
+**What was approved, and what came from the catalog, is remembered outside the extension's folder.**
+Today's `.catalog` file is inside it, so a folder from someone else could bring its own.
+
+**Blocking:** a list next to the catalog can block a package, a publisher or a signing key. It's fetched at
+most once a day while there are such widgets, and the last one is kept if that fails.
+
+This protects against widgets. It can't protect against other programs that already run as the user.
+
+## Signing
+
+The key can't be in the toolkit, because anyone could take it out and sign what they like. So builds
+that others can run are made in public, by a workflow on GitHub in a repository of its own:
+
+1. A developer asks for a build of a commit in their public repository.
+2. The workflow checks that whoever asked can write to that repository.
+3. One job compiles it. It never runs the widget's code, and it can't reach the key.
+4. Another job, which only has the result, checks the `needs` and signs it.
+5. The package and a line in a public log are published. Anyone can build it again and compare.
+
+Driftglass has the public keys, more than one, so that a key can be replaced. These signatures are only for
+Driftglass. They aren't the certificates that Windows checks for programs.
+
+## The toolkit
+
+An extension from the catalog, with full access like any extension that runs programs. It needs Node.js.
+
+- **New widget** makes one that works.
+- **Try it** opens it in a real window, and again on every save. Mistakes point to the line.
+- **Build** makes the package, signed for this PC.
+
+The TypeScript compiler is much larger than the 1 MB per file that the catalog allows. So the toolkit
+downloads a fixed version with a checksum when it's first used, after asking.
+
+## Extensions that exist today
+
+They keep working, with cards, programs and HTML widgets. They're all labelled **Full access to your PC**.
+An extension is either that or a strict widget, never both.
+
+Strict widgets go in a list of their own in `catalog.json`, called `widgets`. Versions that don't know it
+only read `extensions`, so they don't offer something they can't run.
+
+## What about DLLs?
+
+They'd be faster and wouldn't need QuickJS, but they need a compiler to native code, builds for both x64 and
+ARM64, and memory management of their own. Drawing is native already, and most widgets mostly wait. So
+scripts come first.
+
+It stays possible: the same source could become a DLL that runs in the same locked-down process, with the
+same needs and signature. The reason to do it would be a real widget that can't keep up. The test is a
+canvas with 1000 moving shapes: if a script can't do 60 frames a second on an ordinary laptop, look at
+WebAssembly first, and then at DLLs. DLLs made by other compilers are never loaded.
+
+## Order
+
+Each step works by itself, and ends with something to try.
+
+1. **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
+   the view. Only in debug builds. *Done when* the usage widget works without Node.js, and a hostile script
+   can't open a file, reach the web, start a program or hang Driftglass.
+2. **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
+   a small game work, and the canvas has been measured.
+3. **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
+   a widget with only the documentation.
+4. **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
+   catalog receipt and a wrong key.
+5. **The catalog,** blocking and the label for full access. Only then is it for everyone.
+
+To find out first, in step 1: whether Windows starts our exe in an AppContainer from the folder that it's
+installed in, or needs its permissions changed; how much memory the second process takes; and whether
+that's fine for ten widgets.
+
+## Still to decide
+
+- Who else can approve widgets for the catalog, and how long that may take.
+- Where the signing key lives: a secret of the repository, or a service that never gives it out. The
+  second is safer, and may cost money.
+- Whether extensions with full access can stay in the catalog once most widgets are strict.
