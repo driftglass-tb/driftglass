@@ -156,11 +156,18 @@ fn is_near(address: IpAddr) -> bool {
             IpAddr::V6(_) => route.NextHop.Ipv6.sin6_addr.u.Byte == [0; 16],
         }
     };
-    // A VPN is direct too, for everything that goes through it. A cable or Wi-Fi isn't.
+    // A VPN is direct too, for everything that goes through it, and can look like a cable.
+    // But no network of cables or Wi-Fi is that large.
     let mut interface = MIB_IF_ROW2 { InterfaceLuid: route.InterfaceLuid, ..Default::default() };
     let is_known = unsafe { GetIfEntry2(&mut interface) }.is_ok();
     let is_network = !is_known || [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211].contains(&interface.Type);
-    is_direct && (is_network || route.DestinationPrefix.PrefixLength >= if address.is_ipv4() { 16 } else { 48 })
+    let smallest = match (is_network, address.is_ipv4()) {
+        (true, true) => 8,
+        (true, false) => 16,
+        (false, true) => 16,
+        (false, false) => 48,
+    };
+    is_direct && route.DestinationPrefix.PrefixLength >= smallest
 }
 
 /// Not this PC, the local network, or something with a special meaning.
