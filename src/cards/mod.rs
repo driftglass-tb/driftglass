@@ -658,7 +658,7 @@ impl Card {
             if !self.items.is_empty() && !self.in_settings {
                 return; // there's nothing new to draw until it answers
             }
-        } else if self.card != Value::Null {
+        } else if self.card != Value::Null && !self.is_script {
             match card::build(&self.card, &Value::Object(self.data.clone())) {
                 Ok(items) => (self.items, self.data_error) = (items, None),
                 Err(error) => self.data_error = Some(error),

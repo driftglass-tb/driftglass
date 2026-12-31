@@ -192,13 +192,17 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
         let what = plain(what);
         let mut detail = [scope, names.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
         detail = plain(detail);
-        if detail.chars().count() > LONGEST_DETAIL {
-            detail = detail.chars().take(LONGEST_DETAIL).collect::<String>() + "… and more";
-        }
         let is_new = old.as_ref().is_some_and(|old| !grant.is_covered(old));
-        match all.iter_mut().find(|line| line.what == what && line.detail == detail) {
-            Some(line) => line.is_new |= is_new,
-            None => all.push(Line { what, detail, is_new }),
+        // In parts that fit on a page. Leaving some out would be a way to hide them.
+        let characters: Vec<char> = detail.chars().collect();
+        let mut parts: Vec<String> = characters.chunks(LONGEST_DETAIL).map(|part| part.iter().collect()).collect();
+        parts.resize(parts.len().max(1), String::new());
+        for (index, detail) in parts.into_iter().enumerate() {
+            let what = if index == 0 { what.clone() } else { format!("{what}, and also") };
+            match all.iter_mut().find(|line| line.what == what && line.detail == detail) {
+                Some(line) => line.is_new |= is_new,
+                None => all.push(Line { what, detail, is_new }),
+            }
         }
     }
     all
@@ -251,6 +255,10 @@ mod tests {
             assert!(lines.contains(&line.to_string()), "{lines:?}");
         }
         assert!(describe(&needs(OLD), Some(&needs(OLD))).iter().all(|line| !line.is_new));
+        let names = (0..100).map(|n| format!(r#""name{n}":"text""#)).collect::<Vec<_>>().join(",");
+        let many = format!(r#"{{"a":{{"type":"files.json","path":"{{home}}/a.json","shape":{{"object":{{{names}}}}}}}}}"#);
+        let lines = describe(&needs(&many), None);
+        assert!(lines.len() > 2 && lines.iter().map(|line| line.detail.as_str()).collect::<String>().ends_with("name99"));
         let odd = needs(r#"{"a":{"type":"files.json","path":"{home}/a.json","shape":{"object":{"a\n\n\u202Eb":"text"}}}}"#);
         assert_eq!(describe(&odd, None)[0].detail, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
         assert!(can_leak(&needs(OLD)));
