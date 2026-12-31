@@ -129,10 +129,11 @@ const Album = object({ title: string, cover: imageAt("https://covers.example.com
 const Weather = object({ icon: imageAt("https://openweathermap.org/img/wn/{}@2x.png") });
 ```
 
-The first is for whole addresses, which have to be on that site. In the second, what's in the reply goes in the `{}`. You
-get something for `image(…)`. All of them are fetched, up to 20 for each reply, and those that can't be shown are left
-out. At most 4 needs can have images. They can be 1 MB each, and are made smaller if they're more than 1024 pixels wide or high,
-or less than that if there are more than 3.
+The first is for whole addresses, which have to be on that site. In the second, what's in the reply goes in the `{}`.
+You get something for `image(…)`. All of them are fetched, up to 20 for each reply, and those that can't be shown are
+left out. One is fetched once, and kept while replies have the same address: for an image that changes, use
+`http.image`. At most 4 needs can have images. They can be 1 MB each, and are made smaller if they're more than 1024
+pixels wide or high, or less than that if there are more than 3.
 
 Data from the web and files can be on its way, or have failed. `show(data, view)` shows that, and calls `view`
 once it's there. After a change of the settings in an address, it's loading again. Or look at `data.state` yourself: `"loading"`, `"failed"` with an `error`, or `"ready"` with a `value`.

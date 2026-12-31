@@ -171,6 +171,7 @@ fn jpeg(bytes: &[u8], allow: Allow) -> Option<Raw> {
 fn gif(bytes: &[u8], allow: Allow) -> Option<Raw> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
+    options.check_frame_consistency(true); // before there's memory for it
     options.set_memory_limit(gif::MemoryLimit::Bytes((MOST_MEMORY as u64).try_into().ok()?));
     let mut decoder = options.read_info(bytes).ok()?;
     let (width, height) = (decoder.width() as usize, decoder.height() as usize);
@@ -189,10 +190,38 @@ fn gif(bytes: &[u8], allow: Allow) -> Option<Raw> {
     Some((width as u32, height as u32, pixels))
 }
 
+/// Whether every image in the parts of a WebP file is within its size. The decoder only looks at
+/// that after it used memory for them.
+fn frames_fit(mut parts: &[u8], width: u32, height: u32) -> bool {
+    while let Some((head, rest)) = parts.split_first_chunk::<8>() {
+        let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let inside = &rest[..length.min(rest.len())];
+        let at = |index: usize| inside.get(index).copied().unwrap_or(0) as u32;
+        let fits = match &head[..4] {
+            b"VP8 " => (at(6) | at(7) << 8) & 0x3fff <= width && (at(8) | at(9) << 8) & 0x3fff <= height,
+            b"VP8L" => {
+                let both = at(1) | at(2) << 8 | at(3) << 16 | at(4) << 24;
+                (both & 0x3fff) < width && (both >> 14 & 0x3fff) < height
+            }
+            // One of something that moves, which has parts of its own.
+            b"ANMF" => frames_fit(inside.get(16..).unwrap_or_default(), width, height),
+            _ => true,
+        };
+        if !fits {
+            return false;
+        }
+        parts = rest.get(length.saturating_add(length % 2)..).unwrap_or_default();
+    }
+    true
+}
+
 fn webp(bytes: &[u8], allow: Allow) -> Option<Raw> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
     allow(width, height)?;
+    if !frames_fit(bytes.get(12..)?, width, height) {
+        return None;
+    }
     decoder.set_memory_limit(MOST_MEMORY);
     let mut data = vec![0; decoder.output_buffer_size()?];
     decoder.read_image(&mut data).ok()?;
@@ -223,6 +252,9 @@ mod tests {
         }
     }
 
+    const EXTENDED: &str = "UklGRnwAAABXRUJQVlA4WAoAAAAQAAAADwAABwAAQUxQSBIAAAABD3CF/4iIIBBIQt9+hYj+pwtWUDggRAAAAFACAJ0BKhAACAAAwBIloAJ0ugH4AAN3lL0EsAD++9nJ+R/cdfVkz5N/ly9P/2d36d36d3+Bj/9vh/t8P9vh/+3ZAAAA";
+    const MOVING: &str = "UklGRtYAAABXRUJQVlA4WAoAAAACAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GUgAAAAAAAAAAAA8AAAcAAGQAAAJWUDggOgAAALABAJ0BKhAACAAAwBIloAADXxQWlwAA/vtlGn//7Wh//s7v/+nd/kq///t8P//toH//toH/27IAAABBTk1GUAAAAAAAAAAAAA8AAAcAAGQAAABWUDggOAAAAJQBAJ0BKhAACAAAABIloAADXxDkIAD+/8JX9C///60c//9XRf/9XRf+tHP//lK/+v3/X7qcAAAA";
+
     /// Each is 16 by 8 and red, other than the grey one.
     #[test]
     fn reads_other_formats() {
@@ -233,6 +265,9 @@ mod tests {
             ("gif", "R0lGODdhEAAIAIEAAMgoFAAAAAAAAAAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7"),
             ("webp", "UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoQAAgAAMASJaACdLoB+AAETAAA/vgEP/9nd+nd+nd/gY//b4f7jy/b4f/t2QAA"),
             ("lossless webp", "UklGRh4AAABXRUJQVlA4TBEAAAAvD8ABAAdQlCKXov+BiOh/AAA="),
+            ("moving gif", "R0lGODdhEAAIAIEAAMgoFAAAAAAAAAAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgAh+QQBAAABACwAAAAAEAAIAIEAAP8AAAAAAAAAAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7"),
+            ("extended webp", EXTENDED),
+            ("moving webp", MOVING),
         ] {
             let bytes = bytes(base64).unwrap();
             let picture = decode("a", &bytes, &mut MOST_PIXELS.clone()).unwrap_or_else(|| panic!("{kind}"));
@@ -244,6 +279,14 @@ mod tests {
             for cut in 0..bytes.len() {
                 let _ = decode("a", &bytes[..cut], &mut MOST_PIXELS.clone()); // which may not end the app
             }
+        }
+        // Larger than it says at the start.
+        for (base64, kind) in [(EXTENDED, b"VP8 "), (MOVING, b"VP8 ")] {
+            let mut lies = bytes(base64).unwrap();
+            let at = lies.windows(4).position(|part| part == kind).unwrap() + 8 + 6;
+            lies[at..at + 4].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
+            assert!(!frames_fit(&lies[12..], 16, 8));
+            assert!(decode("a", &lies, &mut MOST_PIXELS.clone()).is_none());
         }
         let clear = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAEAcQ/Y8CBiKi/wEA";
         assert_eq!(decode("a", &bytes(clear).unwrap(), &mut MOST_PIXELS.clone()).unwrap().pixels[..4], [0, 0, 128, 128]);

@@ -5,12 +5,10 @@ use super::saved::Saved;
 use super::images::{self, Picture};
 use super::shape::{Shape, WebImage};
 use crate::http;
-use std::time::{Duration, Instant};
 
 const MOST_PICKED: usize = 2 << 20;
 /// For the images of one reply.
 const AT_ONCE: usize = 5;
-const LONGEST_IMAGES: Duration = Duration::from_secs(30);
 
 /// `https://`, a host and what's after it.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,11 +203,7 @@ fn get_images(wanted: &[WebImage], known: &[(String, u32)]) -> Images {
     let still = |image: &&WebImage| known.iter().find(|(name, longest)| *name == image.name && *longest <= side);
     let mut all = Images { known: wanted.iter().filter_map(|image| still(&image).cloned()).collect(), new: Vec::new() };
     let missing: Vec<&WebImage> = wanted.iter().filter(|image| still(image).is_none()).collect();
-    let until = Instant::now() + LONGEST_IMAGES;
     for some in missing.chunks(AT_ONCE) {
-        if Instant::now() > until {
-            break;
-        }
         let replies: Vec<_> = std::thread::scope(|scope| {
             let started: Vec<_> = some.iter().map(|image| scope.spawn(|| image.address.get(""))).collect();
             started.into_iter().map(|one| one.join()).collect()
