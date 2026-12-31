@@ -13,12 +13,14 @@ use crate::canvas::*;
 use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
+use crate::start::extensions;
 use crate::surface::Surface;
 use crate::{AnyResult, peek, settings};
 use card::{Align, Color, Element, Kind, Text};
 use sources::Source;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 use value::Value;
@@ -29,11 +31,12 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("DriftglassCard");
-const READY_MADE: [(&str, &str); 2] =
-    [("system", include_str!("system.json")), ("usage", include_str!("usage.json"))];
+const READY_MADE: [(&str, &str); 1] = [("system", include_str!("system.json"))];
+/// Before the id of an extension, a `/` and the id of one of its widgets.
+pub const EXTENSION: &str = "extension:";
 
 /// In DIPs.
 const PADDING: f32 = 14.0;
@@ -55,6 +58,8 @@ struct Card {
     hwnd: HWND,
     /// Not for ready-made ones.
     file: Option<PathBuf>,
+    /// The id of the extension that it's from.
+    extension: Option<String>,
     /// When the file was changed, if there is one. Nothing before the first look.
     changed: Option<Option<SystemTime>>,
     /// Goes up when the card is replaced, so that data for the old one is ignored.
@@ -90,11 +95,32 @@ fn with_card(work: impl FnOnce(&mut Card)) {
     });
 }
 
-/// Shows a ready-made card by its name, or one from a file.
+/// Shows the card of an extension, in a process of its own.
+pub fn open(which: &str) -> Result<(), String> {
+    if !which.starts_with(EXTENSION) {
+        return Err("Unknown widget.".into());
+    }
+    let exe = std::env::current_exe();
+    exe.and_then(|exe| Command::new(exe).args(["--card", which]).spawn()).map_err(|error| error.to_string())?;
+    // We got the click, so we're the one who can let it take focus.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    Ok(())
+}
+
+/// Shows a ready-made card by its name, one of an extension, or one from a file.
 pub fn run(which: &str) -> AnyResult<()> {
     unsafe {
+        let title = HSTRING::from(which);
+        if let Ok(open) = FindWindowW(CLASS, &title) {
+            let _ = SetForegroundWindow(open);
+            return Ok(());
+        }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let ready_made = READY_MADE.iter().find(|(name, _)| *name == which).map(|(_, json)| *json);
+        let (mut file, mut extension) = (ready_made.is_none().then(|| PathBuf::from(which)), None);
+        if let Some((id, widget)) = which.strip_prefix(EXTENSION).and_then(|name| name.split_once('/')) {
+            (file, extension) = (Some(extensions::card(id, widget)?), Some(id.to_string()));
+        }
         let glass = settings::transparency_effects()
             .then(|| GlassMaker::new().and_then(|maker| maker.make().map(|glass| (maker, glass))))
             .and_then(Result::ok);
@@ -110,7 +136,7 @@ pub fn run(which: &str) -> AnyResult<()> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             CLASS,
-            w!("Driftglass card"),
+            &title,
             WS_POPUP,
             left,
             bottom,
@@ -126,7 +152,8 @@ pub fn run(which: &str) -> AnyResult<()> {
         let factory = create_factory()?;
         let mut card = Card {
             hwnd,
-            file: ready_made.is_none().then(|| PathBuf::from(which)),
+            file,
+            extension,
             changed: None,
             version: 0,
             card: Value::Null,
@@ -258,7 +285,7 @@ impl Card {
     fn try_load(&mut self, json: &str) -> Result<(), String> {
         let card = Value::parse(json).ok_or("This isn’t valid JSON.")?;
         card::check(card.get("body"))?;
-        let sources = sources::read(&card)?;
+        let sources = sources::read(&card, self.extension.as_deref())?;
         let asked = |card: &Value| card.get("driftglass").get("sources").clone();
         // Then the data it already has is still right.
         let is_same = asked(&card) == asked(&self.card);
@@ -380,26 +407,8 @@ mod tests {
     fn ready_made_cards_work_before_their_data() {
         for (name, _) in READY_MADE {
             let card = ready_made(name);
-            assert_eq!(sources::read(&card).map(|sources| sources.len()), Ok(1), "{name}");
+            assert_eq!(sources::read(&card, None).map(|sources| sources.len()), Ok(1), "{name}");
             assert!(!card::build(&card, &Value::Object(Vec::new())).unwrap().is_empty(), "{name}");
         }
-    }
-
-    #[test]
-    fn the_usage_card_shows_what_the_reader_says() {
-        let show = |json: &str| {
-            let root = Value::object([("usage", Value::parse(json).unwrap())]);
-            format!("{:?}", card::build(&ready_made("usage"), &root).unwrap())
-        };
-        let shown = show(
-            r#"{"updatedAt":"2026-12-31T10:00:00.000Z",
-                "claude":{"status":"not-configured","short":null,"long":null},
-                "codex":{"status":"stale","short":{"usedPercent":91.6,"resetsAt":null},"long":null}}"#,
-        );
-        for text in ["Set up the Claude Code", "\"8% left\"", "Progress(0.916, Attention)", "two hours old"] {
-            assert!(shown.contains(text), "{text} in {shown}");
-        }
-        assert!(!shown.contains("Weekly") && !shown.contains("Resets"), "{shown}");
-        assert!(show(r#"{"error":"No answer"}"#).contains("isn’t running"));
     }
 }

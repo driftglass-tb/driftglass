@@ -5,6 +5,9 @@
 
 use super::value::Value;
 
+/// How many brackets and such can be inside each other.
+const DEEPEST: usize = 50;
+
 /// What the names in an expression refer to.
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
@@ -18,7 +21,7 @@ pub fn fill(text: &str, scope: Scope) -> Result<Value, String> {
     let mut filled = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {
-        let mut parser = Parser { rest: &rest[start + 2..], scope };
+        let mut parser = Parser { rest: &rest[start + 2..], scope, depth: 0 };
         let value = parser.either()?;
         let Some(after) = parser.rest.trim_start().strip_prefix('}') else {
             return Err(format!("There’s a mistake in “{text}”."));
@@ -37,6 +40,7 @@ pub fn fill(text: &str, scope: Scope) -> Result<Value, String> {
 struct Parser<'a> {
     rest: &'a str,
     scope: Scope<'a>,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -121,6 +125,16 @@ impl<'a> Parser<'a> {
     }
 
     fn single(&mut self) -> Result<Value, String> {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            return Err("There’s too much inside each other in “${…}”.".into());
+        }
+        let value = self.value();
+        self.depth -= 1;
+        value
+    }
+
+    fn value(&mut self) -> Result<Value, String> {
         if self.eat("!") {
             return Ok(Value::Bool(!self.single()?.is_true()));
         }
@@ -248,5 +262,9 @@ mod tests {
         for text in ["${", "${a", "${a b}", "${1 +}", "${run('a')}", "${'a}", "${(1}", "${if(1)}", "${1.2.3}"] {
             assert!(filled(text).is_err(), "{text}");
         }
+        for text in ["(", "!", "-", "a[", "if("] {
+            assert!(filled(&format!("${{{}", text.repeat(100_000))).unwrap_err().contains("too much"), "{text}");
+        }
+        assert_eq!(shown(&format!("${{{}1{}}}", "(".repeat(DEEPEST - 1), ")".repeat(DEEPEST - 1))), "1");
     }
 }

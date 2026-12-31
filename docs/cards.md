@@ -6,12 +6,12 @@ own widgets use. Driftglass gets the data and draws it natively. There's no code
 
 <img src="card.png" width="352" alt="A card with the usage limits of Claude Code and Codex">
 
-**This isn't in the widgets panel yet**, and the format can still change. Each card opens in a
-window of its own:
+**This is early**, and the format can still change. Each card opens in a window of its own, which
+doesn't come back by itself after a restart. [Extensions](extensions.md#widgets) can add cards to
+**Add widget** in the widgets panel. To try one out:
 
 ```powershell
 driftglass.exe --card system
-driftglass.exe --card usage            # needs the Claude & Codex usage extension
 driftglass.exe --card C:\cards\my.json # one of your own
 ```
 
@@ -42,7 +42,7 @@ changes with it. If there's a mistake in it, the card says so, under the last ve
 }
 ```
 
-The ready-made ones are in [`src/cards`](../src/cards).
+There's a longer one in [`src/cards/system.json`](../src/cards/system.json).
 
 ## Data
 
@@ -53,6 +53,7 @@ fetched again, 60 if you leave it out.
 | Type | Gives |
 |---|---|
 | `system` | `cpu` and `memory` from 0 to 1, `cpuHistory` and `memoryHistory` with the last 60 of those, `memoryText`, and `disks` with a `name`, and `used`, `free` and `total` bytes |
+| `provider` | What a program of the extension prints. `id` says which one, at most every 5 seconds. If it fails, there's only an `error` |
 | `http` | The JSON at `url`, at most every 5 seconds. That's an `https://` address, or `http://127.0.0.1` for a program on this PC. If it fails, there's only an `error` |
 
 ## Filling it in

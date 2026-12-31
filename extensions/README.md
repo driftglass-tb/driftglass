@@ -1,6 +1,6 @@
 # Extensions catalog
 
-[`catalog.json`](catalog.json) lists the approved extensions for the Start menu, and where each
+[`catalog.json`](catalog.json) lists the approved extensions, and where each
 one lives. To install one, open **Driftglass settings**, choose **Extensions**, then
 **Browse catalog**. The list on the `main` branch here is what everyone sees, so merging
 something is approving it.
