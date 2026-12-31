@@ -146,10 +146,12 @@ impl Source {
         }
     }
 
-    /// To get what depends on the settings again. Whether this is something like that.
-    pub fn settings_changed(&mut self) -> bool {
+    /// To get it again if it depends on one of those settings. Whether it does.
+    pub fn settings_changed(&mut self, changed: &[String]) -> bool {
         let From::Need(need, _) = &self.from else { return false };
-        let is_web = need.try_lock().is_ok_and(|need| matches!(*need, Need::Web(_)));
+        let is_web = need.try_lock().is_ok_and(
+            |need| matches!(&*need, Need::Web(request) if request.holes().iter().any(|hole| changed.contains(hole))),
+        );
         if is_web && self.due.is_none() {
             self.is_old = true; // it's still on its way, with the old ones
         } else if is_web {

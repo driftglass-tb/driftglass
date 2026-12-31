@@ -116,6 +116,11 @@ impl Saved {
         unprotect(secret.text())
     }
 
+    /// All that web requests could be filled in with, to see what changed.
+    pub fn fills(&self) -> Vec<(String, Option<String>)> {
+        self.settings().map(|(name, _)| (name.clone(), self.fill(name))).collect()
+    }
+
     /// Whether there's a setting that has nothing yet, and no default.
     pub fn is_incomplete(&self) -> bool {
         self.settings().any(|(name, need)| match need.get("type").text() {

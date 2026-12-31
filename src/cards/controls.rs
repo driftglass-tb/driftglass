@@ -88,9 +88,7 @@ impl Card {
         let controls = self.placed.iter().filter(|placed| placed.control.is_some());
         let found = controls.enumerate().find(|(_, placed)| {
             let area = placed.area;
-            // One that does nothing with it is for moving the window.
-            let is_only_shown = matches!(placed.control, Some(Control::Canvas { press: None, moves: None, key: None, .. }));
-            (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y) && !is_only_shown
+            (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
         });
         found.map(|(index, placed)| (index, (x - placed.area.left, y - placed.area.top)))
     }
@@ -182,8 +180,9 @@ impl Card {
             }
             Action::Set(name, value) => {
                 if let Some(saved) = &mut self.saved {
+                    let before = saved.fills();
                     self.settings_error = saved.set(&name, value).err();
-                    self.settings_changed();
+                    self.settings_changed(before);
                 }
             }
             Action::Done => self.finish_settings(),
@@ -352,8 +351,10 @@ impl Card {
     }
 
     /// Gives them to the script, and to the web requests that they're in.
-    fn settings_changed(&mut self) {
+    fn settings_changed(&mut self, before: Vec<(String, Option<String>)>) {
         let Some(saved) = &self.saved else { return };
+        let after = saved.fills();
+        let changed: Vec<String> = after.into_iter().filter(|one| !before.contains(one)).map(|(name, _)| name).collect();
         if let Err(error) = saved.save() {
             self.settings_error = Some(error);
         }
@@ -364,7 +365,7 @@ impl Card {
             }
         }
         for source in &mut self.sources {
-            if source.settings_changed() {
+            if source.settings_changed(&changed) {
                 self.changes.push(source.name.clone());
                 store(&mut self.data, &source.name, script::loading());
             }
@@ -389,12 +390,13 @@ impl Card {
             };
             all.push((name, value));
         }
+        let before = saved.fills();
         if let Err(error) = saved.set_all(all) {
             self.settings_error = Some(error);
             return;
         }
         self.settings_error = None;
-        self.settings_changed();
+        self.settings_changed(before);
         if self.settings_error.is_none() {
             self.close_settings();
         }

@@ -35,7 +35,8 @@ enum Shape {
     /// The rest is with the control.
     Button(IDWriteTextLayout, bool),
     Input,
-    Canvas(Vec<drawing::Shape>),
+    /// With how much larger it's shown.
+    Canvas(Vec<drawing::Shape>, f32),
 }
 
 pub struct Placed {
@@ -166,7 +167,9 @@ impl Painter {
                     let scale = width / own;
                     let area = rect(left, y, left + width, y + height * scale);
                     let control = Control::Canvas { scale, press: *press, moves: *moves, key: *key };
-                    placed.push(Placed { area, shape: Shape::Canvas(shapes.clone()), control: Some(control) });
+                    // One that does nothing with it is for moving the window.
+                    let control = (press.is_some() || moves.is_some() || key.is_some()).then_some(control);
+                    placed.push(Placed { area, shape: Shape::Canvas(shapes.clone(), scale), control });
                     area.bottom
                 }
             };
@@ -328,8 +331,7 @@ impl Painter {
                         let _ = self.input(target, *area, input, usage.fields.get(&input.name), is(usage.focus));
                     }
                 }
-                Shape::Canvas(shapes) => {
-                    let Some(Control::Canvas { scale, .. }) = control else { continue };
+                Shape::Canvas(shapes, scale) => {
                     unsafe {
                         target.render.PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                         let (x, y) = (area.left, area.top);

@@ -95,7 +95,7 @@ pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
             }
         }
     }
-    let refused = AtomicBool::new(false);
+    let (refused, start) = (AtomicBool::new(false), Instant::now());
     let result = unsafe {
         // A proxy would hide where it goes.
         let session = Handle::new(WinHttpOpen(
@@ -128,7 +128,7 @@ pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
         let headers = (!headers.is_empty()).then_some(headers.as_slice());
         let sent = WinHttpSendRequest(request.0, headers, None, 0, 0, &raw const refused as usize)
             .and_then(|()| WinHttpReceiveResponse(request.0, std::ptr::null_mut()))
-            .and_then(|()| read_reply(&request, MAX_REPLY, LONGEST));
+            .and_then(|()| read_reply(&request, MAX_REPLY, Some(start + LONGEST)));
         if refused.load(Ordering::Relaxed) {
             std::mem::forget(request); // it's closed already
         }
@@ -218,12 +218,11 @@ fn request(host: &str, local: Option<u16>, path: &str, agent: PCWSTR, most: usiz
         ))?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
-        read_reply(&request, most, Duration::MAX)
+        read_reply(&request, most, None)
     }
 }
 
-fn read_reply(request: &Handle, most: usize, longest: Duration) -> Result<Vec<u8>> {
-    let start = Instant::now();
+fn read_reply(request: &Handle, most: usize, until: Option<Instant>) -> Result<Vec<u8>> {
     unsafe {
         let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
         WinHttpQueryHeaders(
@@ -243,16 +242,16 @@ fn read_reply(request: &Handle, most: usize, longest: Duration) -> Result<Vec<u8
         loop {
             let mut read = 0;
             WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read)?;
+            // Every part can be in time, and all of it still take forever.
+            if until.is_some_and(|until| Instant::now() > until) {
+                return Err(Error::new(E_FAIL, "The reply took too long"));
+            }
             if read == 0 {
                 return Ok(reply);
             }
             reply.extend_from_slice(&buffer[..read as usize]);
             if reply.len() > most {
                 return Err(Error::new(E_FAIL, "reply too large"));
-            }
-            // Every part can be in time, and all of it still take forever.
-            if start.elapsed() > longest {
-                return Err(Error::new(E_FAIL, "The reply took too long"));
             }
         }
     }
