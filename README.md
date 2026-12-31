@@ -74,10 +74,10 @@ To publish a release, update the version in `Cargo.toml`, merge that change, the
 matching `v` tag to the merged commit (for example, `v0.1.0`). GitHub Actions builds the
 installer and portable executable and attaches both to a GitHub Release for that tag.
 
-[`vlyget.json`](vlyget.json) describes the app for VlyGet. Its package is signed on the developer's
-PC, so the workflow can't make it. Pack the `driftglass.exe` from the release, with its version, and
-attach the `.vly` to that release as well. This only works for versions after 0.6.0, because older ones
-don't know `--before-uninstall`, and would open the docks instead of cleaning up.
+It also makes a signed `.vly` for VlyGet from [`vlyget.json`](vlyget.json), once
+[that's turned on](https://github.com/vlyget/vlyget/blob/master/docs/publishing.md#letting-github-sign-an-app).
+Don't pack 0.6.0 or older. They don't know `--before-uninstall`, and would open the docks instead of
+cleaning up.
 
 ### Start, stop and remove
 
