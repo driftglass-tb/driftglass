@@ -33,7 +33,7 @@ pub fn take_over() {
     autostart::take_over();
 }
 
-/// Until version 0.8.0 the panels were web pages. Removes what the web engine kept for those,
+/// Until version 0.8.1 the panels were web pages. Removes what the web engine kept for those,
 /// which was never anything that someone made.
 pub fn forget_web_engine() {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {

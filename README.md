@@ -262,7 +262,7 @@ With the keyboard, use the arrow keys, Enter and Delete.
 
   <img src="docs/timer.png" width="130" alt="The round floating timer">
 - **Export** and **Import** share one that's made with the form as a file.
-- Up to version 0.8.0, widgets could also be written in HTML, or show a web page. Those aren't
+- Up to version 0.8.1, widgets could also be written in HTML, or show a web page. Those aren't
   shown anymore, but nothing of them is lost: **Save its code** puts one in a file, and the address
   of a page still opens in your browser.
 - Everything is stored in `%APPDATA%\Driftglass\widgets.json`.
