@@ -30,11 +30,25 @@ fn is_secret(need: &Value) -> bool {
     need.get("type").text() == "setting.secret"
 }
 
+fn file(widget: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from(std::env::var_os("APPDATA")?);
+    Some(folder.join("Driftglass\\widget-data").join(format!("{widget}.json")))
+}
+
+/// For a widget that's removed, with its keys.
+pub fn forget(widget: &str) -> Result<(), String> {
+    match file(widget).map(std::fs::remove_file) {
+        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("The widget is gone, but its settings can’t be removed: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Saved {
     /// `widget` is a name that only this widget has.
     pub fn load(widget: &str, needs: &Value) -> Result<Self, String> {
-        let folder = std::env::var_os("APPDATA").ok_or("There’s no folder for settings.")?;
-        let file = PathBuf::from(folder).join("Driftglass\\widget-data").join(format!("{widget}.json"));
+        let file = file(widget).ok_or("There’s no folder for settings.")?;
         let mut saved = Self::new(needs)?;
         if let Some(Value::Object(values)) = std::fs::read_to_string(&file).ok().and_then(|text| Value::parse(&text)) {
             // Maybe from a version with other needs.

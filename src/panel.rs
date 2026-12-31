@@ -13,6 +13,7 @@ use crate::settings::{self, Hotkey, Style};
 use crate::widgets::{self, Widgets};
 use crate::bar::press_keys;
 use crate::start::extensions::{self, Extension};
+use crate::cards::script::installed;
 use crate::start::catalog;
 use crate::{AnyResult, app_windows, autostart, bar, cards, http, quick, timer, update, weather};
 use std::cell::{Cell, RefCell};
@@ -582,6 +583,13 @@ fn handle(hwnd: HWND, message: &JsonObject) {
             return in_background(hwnd, id, move || http::get_url(&url).map_err(|e| e.message()));
         }
         "extensionWidgets" => Ok(extension_widgets()),
+        "widgets" => Ok(installed::list()),
+        "widgetOffers" => return in_background(hwnd, id, installed::offers),
+        "installWidget" => {
+            let (key, agreed) = (text("key"), text("agreed"));
+            return in_background(hwnd, id, move || installed::install(&key, &agreed));
+        }
+        "removeWidget" => installed::remove(&text("name")).map(|()| "null".into()),
         "openCard" => cards::open(&text("card")).map(|()| "null".into()),
         "openSettings" => {
             open_settings(); // which takes the focus, and so closes this

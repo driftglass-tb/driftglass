@@ -189,7 +189,7 @@ function extensions() {
   const list = h('div', { class: 'col', style: 'gap:5px' });
   const folder = id => call('openExtension', { extension: id }).catch(fail);
   const about = x => [x.description, x.commands.map(c => c.keyword ? `${c.keyword} – ${c.title.replace('{query}', '…')}` : c.title).join(' · '),
-    x.widgets?.length && 'Widgets: ' + x.widgets.map(w => w.title).join(' · '), x.runsPrograms && 'Runs programs on this PC'].filter(Boolean);
+    x.widgets?.length && 'Widgets: ' + x.widgets.map(w => w.title).join(' · '), 'Full access to your PC'].filter(Boolean);
   const lines = x => about(x).map(line => h('div', { class: 'note' }, line));
   const name = x => [x.name, h('span', { class: 'note' }, '  ', [x.version, x.author && `by ${x.author}`].filter(Boolean).join(' '))];
 
@@ -243,13 +243,70 @@ function extensions() {
     if (!shelf.hidden) { shelf.replaceChildren(h('div', { class: 'setting dim' }, 'Loading…')); browse(); }
   } }, 'Browse catalog');
 
+  const { mine, offered, look } = scriptWidgets();
   return [
     h('div', { class: 'note', style: 'margin:-4px 0 6px' }, 'Extensions add commands to the start menu, and widgets. Only turn on those you trust.'), list,
-    h('h3', {}, 'Get more'),
+    h('h3', {}, 'Widgets'),
+    h('div', { class: 'note', style: 'margin:-4px 0 6px' }, 'These only get what they ask for. Open them with Add widget, in the widgets panel.'), mine,
+    look, offered,
+    h('h3', {}, 'More extensions'),
     row('Catalog', 'Approved extensions, each from its own home on GitHub', catalog, 'install download plugins'), shelf,
     nameRow('Make your own', 'Starts with a working example', 'Name', 'Create', name => call('newExtension', { name }).then(redraw)),
     row('Extensions folder', 'Where they’re all kept', h('button', { onclick: () => folder('') }, 'Open folder')),
   ];
+}
+
+/** Widgets with a script, which can't do more than they say. */
+function scriptWidgets() {
+  const mine = h('div', { class: 'col', style: 'gap:5px' });
+  const offered = h('div', { class: 'col', style: 'gap:5px', hidden: true });
+  const levels = { own: 'Development, made on this PC', catalog: 'Reviewed by Driftglass', signed: 'Not reviewed by Driftglass' };
+  const name = x => [x.title, h('span', { class: 'note' }, `  ${x.version} by ${x.publisher.name ?? x.publisher}`)];
+  const lines = all => all.map(line => h('div', { class: 'note' }, line));
+  let last;
+  const draw = () => call('widgets').then(found => {
+    if (JSON.stringify(found) === last) return;
+    last = JSON.stringify(found);
+    mine.replaceChildren(...found.map(x => h('div', { class: 'setting' }, h('div', { class: 'head', style: 'cursor:default' },
+      h('div', { class: 'fill' }, x.error ? x.name : name(x), x.error ? h('div', { class: 'note bad' }, x.error)
+        : lines([x.description, levels[x.level], x.needs.join(' · ')].filter(Boolean))),
+      h('button', { class: 'plain dim', 'aria-label': `Remove ${x.title ?? x.name}`, title: 'Moves it to the Recycle Bin, and forgets its settings', onclick: () =>
+        call('removeWidget', { name: x.name }).then(() => toast(`${x.title ?? x.name} is in the Recycle Bin.`), fail).then(redraw) }, 'Remove')))));
+    if (!found.length) mine.replaceChildren(h('div', { class: 'setting dim' }, 'None yet.'));
+    filter();
+  }).catch(fail);
+  const redraw = () => { last = undefined; draw(); if (!offered.hidden) browse(); };
+  window.addEventListener('focus', draw);
+  draw();
+
+  const install = async (x, box, agreed = '') => {
+    try {
+      const asks = JSON.parse(await call('installWidget', { key: x.key, agreed }));
+      if (!asks.package) { toast(`${x.title} is ${x.state === 'update' ? 'up to date' : 'in Add widget'}.`); return redraw(); }
+      // What it can do, before anything of it is here.
+      box.replaceChildren(!asks.lines.length ? '' : h('div', { class: 'note' }, x.state === 'update' ? 'The new version can:' : 'It can:'),
+        ...asks.lines.map(ask => h('div', {}, `• ${ask.what}${ask.isNew ? ' (new)' : ''}`, ask.detail && h('div', { class: 'note' }, ask.detail))),
+        asks.note && h('div', {}, asks.note),
+        h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => install(x, box, asks.package) }, x.state === 'update' ? 'Update' : 'Install'), h('button', { onclick: browse }, 'Not now')));
+    } catch (e) { fail(e); browse(); }
+  };
+  const browse = () => call('widgetOffers').then(JSON.parse).then(found => {
+    offered.replaceChildren(...found.map(x => {
+      const box = h('div', { class: 'col', style: 'gap:5px' });
+      const action = x.state === 'update' ? 'Update' : 'Install';
+      const button = h('button', { class: 'main', 'aria-label': `${action} ${x.title}`, onclick: () => { button.disabled = true; install(x, box); } }, action);
+      return h('div', { class: 'setting' }, h('div', { class: 'head' }, h('div', { class: 'fill' }, name(x), lines([x.description])),
+        h('button', { class: 'plain dim', 'aria-label': `See where ${x.title} comes from`, onclick: () => call('open', { target: `https://github.com/${x.source.repository}/tree/${x.source.commit}/${x.source.folder.split('/').map(encodeURIComponent).join('/')}` }).catch(fail) }, 'Source ↗'),
+        x.state === 'installed' ? h('span', { class: 'note' }, 'Installed') : x.state === 'newer' ? h('span', { class: 'note' }, 'You have a newer version') : button), box);
+    }));
+    if (!found.length) offered.replaceChildren(h('div', { class: 'setting dim' }, 'There are none yet.'));
+    filter();
+  }).catch(e => offered.replaceChildren(row(e.message, '', h('button', { onclick: browse }, 'Try again'))));
+  const button = h('button', { class: 'main', onclick: () => {
+    offered.hidden = !offered.hidden; button.textContent = offered.hidden ? 'Browse widgets' : 'Close';
+    if (!offered.hidden) { offered.replaceChildren(h('div', { class: 'setting dim' }, 'Loading…')); browse(); }
+  } }, 'Browse widgets');
+  return { mine, offered, look: row('Widget catalog', 'Reviewed by Driftglass', button, 'install download widgets') };
 }
 
 // ---------------------------------------------------------------- profiles

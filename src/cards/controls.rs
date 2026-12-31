@@ -329,8 +329,11 @@ impl Card {
         Ok(())
     }
 
-    pub fn save(&self) {
-        if let Some(saved) = &self.saved {
+    /// Only if there's something new, so that nothing comes back that was removed.
+    pub fn save(&mut self) {
+        if std::mem::take(&mut self.is_unsaved)
+            && let Some(saved) = &self.saved
+        {
             let _ = saved.save();
         }
     }
@@ -412,7 +415,7 @@ impl Card {
 
     fn allow(&mut self) {
         let (Some(origin), true) = (&self.origin, self.is_asking) else { return };
-        let agreed = Remembered::load().and_then(|mut remembered| remembered.agree(origin, self.card.get("needs")));
+        let agreed = Remembered::change(|now| now.agree(origin, self.card.get("needs")));
         match agreed {
             Ok(()) => self.changed = None, // so that it's read again, and starts
             Err(error) => self.file_error = Some(error),
@@ -442,7 +445,7 @@ impl Card {
         let remembered = Remembered::load().unwrap_or_default();
         let lines = trust::describe(needs, remembered.before(origin));
         if lines.is_empty() {
-            all.push(element(8.0, line("It can’t see or do anything outside its own window.")));
+            all.push(element(8.0, line(trust::NOTHING)));
         }
         // A few at a time, and it can only be agreed to at the end.
         let is_last = self.ask_from + self.ask_count >= lines.len();
@@ -454,7 +457,7 @@ impl Card {
             }
         }
         if trust::can_leak(needs) {
-            all.push(element(10.0, line("It could put what it reads in a link that you click.")));
+            all.push(element(10.0, line(trust::LEAK)));
         }
         let button = |label: &str, does: Action, primary: bool| Kind::Button { text: label.into(), does, primary, wide: true };
         let yes = if is_reviewed { "Turn on" } else { "Turn on anyway" };

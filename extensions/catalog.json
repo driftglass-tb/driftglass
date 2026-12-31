@@ -110,5 +110,43 @@
         { "name": "extension.json", "sha256": "93a3094a947de2c073fc3a26294461ed6cc5e187ed641878b582cf017b8c867b" }
       ]
     }
+  ],
+  "widgets": [
+    {
+      "publisher": {"id":374105269,"name":"driftglass-tb"},
+      "id": "clock",
+      "version": "1.0",
+      "title": "Clock",
+      "description": "A clock with hands",
+      "source": {"repository":"driftglass-tb/driftglass","commit":"d78c4913364526dec7f0b5c77024e27a238ae1aa","folder":"widgets/clock"},
+      "sha256": "6ff7f7a47144d71fc7bfe47631850c0b9450c85b43c065f4d94ae974fa7c36bd"
+    },
+    {
+      "publisher": {"id":374105269,"name":"driftglass-tb"},
+      "id": "snake",
+      "version": "1.0",
+      "title": "Snake",
+      "description": "A small game for the arrow keys",
+      "source": {"repository":"driftglass-tb/driftglass","commit":"d78c4913364526dec7f0b5c77024e27a238ae1aa","folder":"widgets/snake"},
+      "sha256": "abf949412781b06f705ac064b2e2cbc9d1b57a3fde4e673bc2cd4273056e55c0"
+    },
+    {
+      "publisher": {"id":374105269,"name":"driftglass-tb"},
+      "id": "usage",
+      "version": "1.0",
+      "title": "AI usage limits",
+      "description": "How much of the limits of Claude Code and Codex is used",
+      "source": {"repository":"driftglass-tb/driftglass","commit":"d78c4913364526dec7f0b5c77024e27a238ae1aa","folder":"widgets/usage"},
+      "sha256": "86c7906083fcdef32990fdb541fef79aaefeb39e9e161c0fc776f01d9858aafa"
+    },
+    {
+      "publisher": {"id":374105269,"name":"driftglass-tb"},
+      "id": "weather",
+      "version": "1.0",
+      "title": "Weather",
+      "description": "The weather in your city, from openweathermap.org",
+      "source": {"repository":"driftglass-tb/driftglass","commit":"d78c4913364526dec7f0b5c77024e27a238ae1aa","folder":"widgets/weather"},
+      "sha256": "95d4e694c63ff5384d649aab5d5874afec40f1b8492aae3728eb483a41f81159"
+    }
   ]
 }

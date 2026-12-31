@@ -8,9 +8,15 @@ pub use grants::{can_leak, describe};
 use crate::http;
 use crate::start::catalog::sha256;
 use std::path::PathBuf;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::core::w;
 use std::time::{Duration, SystemTime};
 
 const LIST: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions/blocked.json";
+pub const NOTHING: &str = "It can’t see or do anything outside its own window.";
+pub const LEAK: &str = "It could put what it reads in a link that you click.";
+
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,12 +40,23 @@ pub struct Origin {
     package: String,
 }
 
+impl Origin {
+    /// For what's kept about it, and its container. It says nothing by itself.
+    pub fn private_name(&self) -> String {
+        private_name(&self.identity)
+    }
+}
+
+pub fn private_name(identity: &str) -> String {
+    sha256(identity.as_bytes()).map(|hash| hash[..32].to_string()).unwrap_or_default()
+}
+
 /// Where a package is from. An error if it can't be used here at all.
 pub fn origin(package: &Package, signature: &str, remembered: &Remembered) -> Result<Origin, String> {
     from_signer(package, sign::check(package.manifest_text.as_bytes(), signature)?, remembered)
 }
 
-fn from_signer(package: &Package, signer: Signer, remembered: &Remembered) -> Result<Origin, String> {
+pub fn from_signer(package: &Package, signer: Signer, remembered: &Remembered) -> Result<Origin, String> {
     let manifest = &package.manifest;
     let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     let id = manifest.get("id").text();
@@ -78,6 +95,35 @@ pub struct Remembered {
     agreed: Vec<(String, bool, Value)>,
     /// Packages, by the checksum of their `widget.json`.
     catalog: Vec<String>,
+    /// Which widget is in a folder, for when that can't be read anymore.
+    folders: Vec<(String, String)>,
+}
+
+/// So that two programs don't change it at the same time, and lose what the other did.
+pub struct Lock(HANDLE);
+
+impl Lock {
+    /// The same thread can have more than one.
+    pub fn wait() -> Result<Self, String> {
+        unsafe {
+            let mutex = CreateMutexW(None, false, w!("Local\\DriftglassWidgets")).map_err(|error| error.message())?;
+            let result = WaitForSingleObject(mutex, 10_000);
+            if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
+                return Ok(Self(mutex));
+            }
+            let _ = CloseHandle(mutex);
+            Err("Something else is still busy with your widgets.".into())
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 fn folder() -> Result<PathBuf, String> {
@@ -95,7 +141,27 @@ impl Remembered {
         let agreed = json.get("agreed").list().iter();
         let agreed = agreed.map(|one| (one.get("widget").text().into(), one.get("reviewed").is_true(), one.get("needs").clone()));
         let catalog = json.get("catalog").list().iter().map(|hash| hash.text().to_string());
-        Self { agreed: agreed.collect(), catalog: catalog.collect(), file }
+        let folders = json.get("folders").list().iter();
+        let folders = folders.map(|one| (one.get("folder").text().into(), one.get("widget").text().into())).collect();
+        Self { agreed: agreed.collect(), catalog: catalog.collect(), folders, file }
+    }
+
+    /// Changes what's in the file now, which can be more than what was read before.
+    pub fn change(work: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let _lock = Lock::wait()?;
+        let mut now = Self::load()?;
+        work(&mut now);
+        now.save()
+    }
+
+    pub fn put_in(&mut self, folder: &str, widget: &str) {
+        self.folders.retain(|(other, _)| !other.eq_ignore_ascii_case(folder));
+        self.folders.push((folder.into(), widget.into()));
+    }
+
+    pub fn is_in(&self, folder: &str) -> Option<&str> {
+        let found = self.folders.iter().find(|(other, _)| other.eq_ignore_ascii_case(folder));
+        found.map(|(_, widget)| widget.as_str())
     }
 
     /// What was agreed to before for this widget.
@@ -112,11 +178,23 @@ impl Remembered {
         origin.level == Level::Own || self.agreed.iter().any(agreed)
     }
 
-    pub fn agree(&mut self, origin: &Origin, needs: &Value) -> Result<(), String> {
+    pub fn agree(&mut self, origin: &Origin, needs: &Value) {
         let reviewed = origin.level == Level::Catalog;
         self.agreed.retain(|(widget, was_reviewed, _)| *widget != origin.identity || *was_reviewed != reviewed);
         self.agreed.push((origin.identity.clone(), reviewed, needs.clone()));
-        self.save()
+    }
+
+    /// It came from the catalog.
+    pub fn approve(&mut self, package: &str) {
+        if !self.catalog.iter().any(|hash| hash == package) {
+            self.catalog.push(package.into());
+        }
+    }
+
+    /// `widget` is only given if it isn't in another folder too.
+    pub fn forget(&mut self, folder: &str, widget: Option<&str>) {
+        self.folders.retain(|(other, _)| !other.eq_ignore_ascii_case(folder));
+        self.agreed.retain(|(other, ..)| Some(other.as_str()) != widget);
     }
 
     fn save(&self) -> Result<(), String> {
@@ -125,7 +203,14 @@ impl Remembered {
             Value::object([widget, ("reviewed", Value::Bool(*reviewed)), ("needs", needs.clone())])
         });
         let catalog = self.catalog.iter().map(|hash| Value::Text(hash.clone()));
-        let all = [("agreed", Value::List(agreed.collect())), ("catalog", Value::List(catalog.collect()))];
+        let folders = self.folders.iter().map(|(folder, widget)| {
+            Value::object([("folder", Value::Text(folder.clone())), ("widget", Value::Text(widget.clone()))])
+        });
+        let all = [
+            ("agreed", Value::List(agreed.collect())),
+            ("catalog", Value::List(catalog.collect())),
+            ("folders", Value::List(folders.collect())),
+        ];
         write(&self.file, &Value::object(all).json())
     }
 }
@@ -222,17 +307,20 @@ mod tests {
         let origin = signed(&one, &remembered);
         assert_eq!((origin.level, origin.identity.as_str()), (Level::Catalog, "github/7/a"));
         assert!(!remembered.allows(&origin, one.manifest.get("needs")));
-        remembered.agree(&origin, one.manifest.get("needs")).unwrap();
+        remembered.agree(&origin, one.manifest.get("needs"));
         assert!(remembered.allows(&origin, one.manifest.get("needs")));
 
         // Another build of it isn't reviewed, so that gets the warning.
         let newer = signed(&two, &remembered);
         assert_eq!(newer.level, Level::Signed);
         assert!(!remembered.allows(&newer, two.manifest.get("needs")));
-        remembered.agree(&newer, two.manifest.get("needs")).unwrap();
+        remembered.agree(&newer, two.manifest.get("needs"));
+        remembered.put_in("A-7", &origin.identity);
+        remembered.save().unwrap();
         let remembered = Remembered::read(remembered.file.clone());
         assert!(remembered.allows(&newer, two.manifest.get("needs")));
         assert!(remembered.allows(&origin, one.manifest.get("needs")));
+        assert_eq!(remembered.is_in("a-7"), Some("github/7/a"));
 
         // Asking for more is something new to agree to.
         assert!(!remembered.allows(&signed(&more, &remembered), more.manifest.get("needs")));
