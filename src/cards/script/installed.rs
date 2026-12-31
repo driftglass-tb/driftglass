@@ -5,9 +5,12 @@ use super::trust::{self, Level, Origin, Remembered};
 use super::{MANIFEST, Package, SCRIPT, SIGNATURE, saved};
 use crate::http;
 use crate::start::catalog::{self, sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::*;
 use windows::Win32::Security::Isolation::DeleteAppContainerProfile;
-use windows::core::HSTRING;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
+use windows::core::{HSTRING, Owned};
 
 /// Where our workflow puts what it signed.
 const RELEASES: &str = "https://github.com/driftglass-tb/widget-builds/releases/download";
@@ -120,16 +123,23 @@ fn read_item(json: &Value) -> Option<Item> {
     is_fine.then(|| Item { identity: format!("github/{number}/{id}"), tag, name, hash: hash.into(), json: json.clone() })
 }
 
-/// Everything in it, each with a `state`: new, installed or update.
+/// Everything in it, each with a `state`: new, installed, update, or newer if what's here
+/// is a later version. One that was put here by hand is new, because it isn't reviewed.
 pub fn offers() -> Result<String, String> {
     let installed = all();
     let offers = read(&catalog::fetch(catalog::LIST)?)?.into_iter().map(|item| {
-        let mine = installed.iter().filter_map(|widget| widget.found.as_ref().ok());
-        let mine = mine.filter(|(_, origin)| origin.identity == item.identity).map(|(package, _)| hash_of(package)).next();
+        let mut mine = installed.iter().filter_map(|widget| widget.found.as_ref().ok());
+        let mine = mine.find(|(_, origin)| origin.identity == item.identity);
+        let version = |json: &Value| -> Vec<u32> {
+            json.get("version").text().split('.').map(|part| part.parse().unwrap_or(0)).collect()
+        };
         let state = match mine {
-            None => "new",
-            Some(hash) if hash == item.hash => "installed",
+            Some((package, origin)) if hash_of(package) == item.hash => {
+                if origin.level == Level::Catalog { "installed" } else { "new" }
+            }
+            Some((package, _)) if version(&package.manifest) > version(&item.json) => "newer",
             Some(_) => "update",
+            None => "new",
         };
         let Value::Object(mut fields) = item.json else { return Value::Null };
         fields.retain(|(name, _)| name != "state" && name != "key");
@@ -144,23 +154,52 @@ fn hash_of(package: &Package) -> String {
     sha256(package.manifest_text.as_bytes()).unwrap_or_default()
 }
 
-/// Installs or updates one. If it needs something that wasn't agreed to yet, nothing
-/// happens other than saying what that is, unless `agreed`.
-pub fn install(key: &str, agreed: bool) -> Result<String, String> {
+/// Installs or updates one. If it needs something that wasn't agreed to yet, nothing happens
+/// other than saying what that is, unless `agreed` is the package that was asked about.
+pub fn install(key: &str, agreed: &str) -> Result<String, String> {
     let fetch = |address: &str| {
         http::get_bytes(address).map_err(|error| format!("Could not get the widget: {}", error.message()))
     };
-    install_with(key, agreed, &catalog::fetch(catalog::LIST)?, Remembered::load()?, fetch, super::sign::check)
+    let list = catalog::fetch(catalog::LIST)?;
+    let ready = match prepare(key, agreed, &list, Remembered::load()?, fetch, super::sign::check)? {
+        Ok(ready) => ready,
+        Err(question) => return Ok(question),
+    };
+    let existing = all().into_iter().find(|widget| {
+        widget.found.as_ref().is_ok_and(|(_, origin)| origin.identity == ready.origin.identity)
+    });
+    let remembered = Remembered::load()?;
+    // Also where a damaged one of it is.
+    let is_damaged = remembered.is_in(&ready.name) == Some(ready.origin.identity.as_str());
+    let old = existing.map(|widget| widget.name).or(is_damaged.then(|| ready.name.clone()));
+    let name = old.clone().unwrap_or(ready.name.clone());
+    replace(&folder()?, &name, old.is_some(), &ready)?;
+    Remembered::change(|now| {
+        now.approve(&ready.hash);
+        now.agree(&ready.origin, ready.package.manifest.get("needs"));
+        now.put_in(&name, &ready.origin.identity);
+    })?;
+    Ok("{}".into())
 }
 
-fn install_with(
+/// Everything of a widget, checked and agreed to.
+struct Ready {
+    package: Package,
+    signature: String,
+    origin: Origin,
+    hash: String,
+    name: String,
+}
+
+/// The inner error is a question for the user.
+fn prepare(
     key: &str,
-    agreed: bool,
+    agreed: &str,
     list: &[u8],
     mut remembered: Remembered,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
     check: impl Fn(&[u8], &str) -> Result<super::sign::Signer, String>,
-) -> Result<String, String> {
+) -> Result<Result<Ready, String>, String> {
     let item = read(list)?.into_iter().find(|item| item.identity == key).ok_or("That's no longer in the catalog.")?;
     let get = |name: &str| {
         let bytes = fetch(&format!("{RELEASES}/{}/{name}", item.tag))?;
@@ -171,7 +210,7 @@ fn install_with(
         return Err("This isn’t the version that was approved, so nothing was installed.".into());
     }
     let (package, signature) = (Package::new(manifest, get(SCRIPT)?)?, get(SIGNATURE)?);
-    // From here on this package counts as reviewed, whatever folder it's in.
+    // Only here, until it's installed.
     remembered.approve(&item.hash);
     let signer = check(package.manifest_text.as_bytes(), &signature)?;
     let origin = trust::from_signer(&package, signer, &remembered)?;
@@ -179,63 +218,103 @@ fn install_with(
         return Err("This isn’t the widget that was approved, so nothing was installed.".into());
     }
     let needs = package.manifest.get("needs");
-    if !remembered.allows(&origin, needs) {
-        if !agreed {
-            return Ok(ask(&remembered, &origin, needs));
-        }
-        remembered.agree(&origin, needs)?;
+    if !remembered.allows(&origin, needs) && agreed != item.hash {
+        return Ok(Err(ask(&remembered, &origin, needs, &item.hash)));
     }
-    remembered.save()?;
-
-    let existing = all().into_iter().find(|widget| {
-        widget.found.as_ref().is_ok_and(|(_, origin)| origin.identity == item.identity && origin.level != Level::Own)
-    });
-    let folder = match existing {
-        Some(widget) => folder()?.join(widget.name),
-        None => {
-            let folder = folder()?.join(&item.name);
-            let is_other = |widget: Installed| widget.name == item.name && widget.found.is_ok();
-            if all().into_iter().any(is_other) {
-                return Err(format!("There’s already another widget in the folder {}.", item.name));
-            }
-            folder
-        }
-    };
-    // Half of an update can't run: it wouldn't be what was signed.
-    std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(folder.join(SCRIPT), &package.script))
-        .and_then(|()| std::fs::write(folder.join(MANIFEST), &package.manifest_text))
-        .and_then(|()| std::fs::write(folder.join(SIGNATURE), &signature))
-        .map_err(|error| error.to_string())?;
-    Ok("[]".into())
+    Ok(Ok(Ready { package, signature, origin, hash: item.hash, name: item.name }))
 }
 
-/// What someone has to agree to, and which of that is new.
-fn ask(remembered: &Remembered, origin: &Origin, needs: &Value) -> String {
-    let lines = trust::describe(needs, remembered.before(origin)).into_iter().map(|line| {
-        let (what, detail) = (Value::Text(line.what), Value::Text(line.detail));
-        Value::object([("what", what), ("detail", detail), ("isNew", Value::Bool(line.is_new))])
-    });
-    let mut lines: Vec<Value> = lines.collect();
-    if lines.is_empty() {
-        let nothing = "It can’t see or do anything outside its own window.";
-        lines.push(Value::object([("nothing", Value::Text(nothing.into()))]));
+/// Puts it in place all at once, so that there's always a whole one. What else someone put
+/// in the old folder is kept, next to the widgets.
+fn replace(widgets: &Path, name: &str, is_update: bool, ready: &Ready) -> Result<(), String> {
+    let show = |error: std::io::Error| format!("The widget can’t be saved: {error}");
+    let aside = |what: &str| widgets.with_file_name(format!("widgets-{what}")).join(format!("{name}-{}", std::process::id()));
+    let (new, old, folder) = (aside("new"), aside("old"), widgets.join(name));
+    let _ = std::fs::remove_dir_all(&new);
+    std::fs::create_dir_all(widgets).map_err(show)?;
+    std::fs::create_dir_all(&new).map_err(show)?;
+    for (file, text) in [(SCRIPT, &ready.package.script), (MANIFEST, &ready.package.manifest_text), (SIGNATURE, &ready.signature)] {
+        std::fs::write(new.join(file), text).map_err(show)?;
     }
-    Value::List(lines).json()
+    if is_update && folder.exists() {
+        std::fs::create_dir_all(old.parent().unwrap_or(&old)).map_err(show)?;
+        std::fs::rename(&folder, &old).map_err(show)?;
+    } else if folder.exists() {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(format!("There’s already something else in the folder {name}."));
+    }
+    // Fails if something is there after all.
+    if let Err(error) = std::fs::rename(&new, &folder) {
+        let _ = std::fs::rename(&old, &folder);
+        return Err(show(error));
+    }
+    for file in [SCRIPT, MANIFEST, SIGNATURE] {
+        let _ = std::fs::remove_file(old.join(file));
+    }
+    // Only if there's nothing else in there.
+    for empty in [&old, &aside("old").with_file_name(""), &aside("new").with_file_name("")] {
+        let _ = std::fs::remove_dir(empty);
+    }
+    Ok(())
+}
+
+/// What someone has to agree to, which of that is new, and for which package that is.
+fn ask(remembered: &Remembered, origin: &Origin, needs: &Value, hash: &str) -> String {
+    let text = |text: &str| Value::Text(text.into());
+    let lines = trust::describe(needs, remembered.before(origin)).into_iter().map(|line| {
+        Value::object([("what", text(&line.what)), ("detail", text(&line.detail)), ("isNew", Value::Bool(line.is_new))])
+    });
+    let lines: Vec<Value> = lines.collect();
+    let note = match (lines.is_empty(), trust::can_leak(needs)) {
+        (true, _) => trust::NOTHING,
+        (_, true) => trust::LEAK,
+        _ => "",
+    };
+    Value::object([("package", text(hash)), ("lines", Value::List(lines)), ("note", text(note))]).json()
+}
+
+/// Remembers what's in a folder of ours, for when that gets damaged.
+pub fn note(path: &Path, origin: &Origin, remembered: &Remembered) {
+    let is_ours = folder().is_ok_and(|widgets| path.parent() == Some(&widgets));
+    if let (true, Some(name)) = (is_ours, path.file_name().and_then(|name| name.to_str()))
+        && remembered.is_in(name) != Some(origin.identity.as_str())
+    {
+        let _ = Remembered::change(|now| now.put_in(name, &origin.identity));
+    }
 }
 
 /// Moves it to the Recycle Bin, and forgets everything about it.
 pub fn remove(name: &str) -> Result<(), String> {
     let folder = find(name)?;
-    let origin = all().into_iter().find(|widget| widget.name == name).and_then(|widget| widget.found.ok());
+    let all = all();
+    let identity = |widget: &Installed| widget.found.as_ref().ok().map(|(_, origin)| origin.identity.clone());
+    let widget = all.iter().find(|widget| widget.name == name).and_then(identity);
+    let widget = widget.or(Remembered::load()?.is_in(name).map(str::to_string));
+    let is_elsewhere = all.iter().any(|other| other.name != name && identity(other) == widget);
+    let widget = widget.filter(|_| !is_elsewhere);
+    close(name)?;
     catalog::recycle(&folder)?;
-    if let Some((_, origin)) = origin {
-        Remembered::load()?.forget(&origin)?;
-        let own = origin.private_name();
-        saved::forget(&own);
+    Remembered::change(|now| now.forget(name, widget.as_deref()))?;
+    if let Some(widget) = widget {
+        let own = trust::private_name(&widget);
+        saved::forget(&own)?;
         let _ = unsafe { DeleteAppContainerProfile(&HSTRING::from(format!("Driftglass.{own}"))) };
     }
     Ok(())
+}
+
+/// Waits until it's gone if it's open, because it saves its settings then.
+fn close(name: &str) -> Result<(), String> {
+    unsafe {
+        let title = HSTRING::from(format!("{}{name}", super::super::WIDGET));
+        let Ok(window) = FindWindowW(super::super::CLASS, &title) else { return Ok(()) };
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) else { return Ok(()) };
+        let process = Owned::new(process);
+        let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        if WaitForSingleObject(*process, 5000) == WAIT_OBJECT_0 { Ok(()) } else { Err("Close the widget first.".into()) }
+    }
 }
 
 #[cfg(test)]
@@ -301,21 +380,50 @@ pub mod tests {
     fn nothing_is_installed_without_agreeing_or_if_it_differs() {
         let good = manifest(r#"{"cpu":{"type":"system.cpu"}}"#, "script");
         let list = list(&good);
-        let try_it = |manifest: &str, script: &str, signer: Option<Signer>| {
+        let try_as = |agreed: &str, manifest: &str, script: &str, signer: Option<Signer>| {
             let fetch = |address: &str| {
                 assert!(address.starts_with("https://github.com/driftglass-tb/widget-builds/releases/download/7.a.1.0/"));
                 Ok(if address.ends_with(MANIFEST) { manifest } else { script }.as_bytes().to_vec())
             };
             let check = |_: &[u8], _: &str| signer.clone().ok_or("not signed".to_string());
-            install_with("github/7/a", false, list.as_bytes(), Remembered::default(), fetch, check)
+            prepare("github/7/a", agreed, list.as_bytes(), Remembered::default(), fetch, check)
         };
         let us = || Some(Signer::Us("key".into()));
-        let asks = try_it(&good, "script", us()).unwrap();
-        assert_eq!(asks, r#"[{"what":"Sees how busy your PC is","detail":"","isNew":false}]"#);
+        let try_it = |manifest: &str, script: &str, signer: Option<Signer>| try_as("", manifest, script, signer).map(|ready| ready.err());
+        let hash = sha256(good.as_bytes()).unwrap();
+        let asks = try_it(&good, "script", us()).unwrap().unwrap();
+        assert_eq!(asks, format!(r#"{{"package":"{hash}","lines":[{{"what":"Sees how busy your PC is","detail":"","isNew":false}}],"note":""}}"#));
+        // Agreeing is only for the package that it asked about.
+        assert!(try_as("another", &good, "script", us()).unwrap().is_err());
+        assert!(try_as(&hash, &good, "script", us()).unwrap().is_ok());
         assert!(try_it(&good, "changed", us()).is_err());
         assert!(try_it(&good.replace("1.0", "1.1"), "script", us()).unwrap_err().contains("approved"));
         assert!(try_it(&good, "script", None).is_err());
         assert!(try_it(&good, "script", Some(Signer::Own)).unwrap_err().contains("approved"));
-        assert!(install_with("github/7/b", true, list.as_bytes(), Remembered::default(), |_| Err("".into()), |_, _| Err("".into())).is_err());
+        assert!(prepare("github/7/b", "", list.as_bytes(), Remembered::default(), |_| Err("".into()), |_, _| Err("".into())).is_err());
+    }
+
+    #[test]
+    fn an_update_replaces_only_the_widget() {
+        let root = std::env::temp_dir().join(format!("driftglass-installed-{}", std::process::id()));
+        let widgets = root.join("widgets");
+        let ready = |script: &str| {
+            let package = Package::new(manifest("{}", script), script.into()).unwrap();
+            let origin = trust::from_signer(&package, Signer::Us("key".into()), &Remembered::default()).unwrap();
+            Ready { package, signature: "s".into(), origin, hash: String::new(), name: "a-7".into() }
+        };
+        let script = || std::fs::read_to_string(widgets.join("a-7").join(SCRIPT)).unwrap();
+        replace(&widgets, "a-7", false, &ready("one")).unwrap();
+        assert_eq!(script(), "one");
+        // Something of someone else, also with other capitals.
+        assert!(replace(&widgets, "A-7", false, &ready("two")).is_err());
+        assert_eq!(script(), "one");
+        std::fs::write(widgets.join("a-7/notes.txt"), "mine").unwrap();
+        replace(&widgets, "a-7", true, &ready("two")).unwrap();
+        assert_eq!(script(), "two");
+        let old = root.join("widgets-old").join(format!("a-7-{}", std::process::id()));
+        assert_eq!(std::fs::read_to_string(old.join("notes.txt")).unwrap(), "mine");
+        assert!(!old.join(SCRIPT).exists() && !root.join("widgets-new").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

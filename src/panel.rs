@@ -586,8 +586,8 @@ fn handle(hwnd: HWND, message: &JsonObject) {
         "widgets" => Ok(installed::list()),
         "widgetOffers" => return in_background(hwnd, id, installed::offers),
         "installWidget" => {
-            let (key, agreed) = (text("key"), number("agreed") != 0.0);
-            return in_background(hwnd, id, move || installed::install(&key, agreed));
+            let (key, agreed) = (text("key"), text("agreed"));
+            return in_background(hwnd, id, move || installed::install(&key, &agreed));
         }
         "removeWidget" => installed::remove(&text("name")).map(|()| "null".into()),
         "openCard" => cards::open(&text("card")).map(|()| "null".into()),

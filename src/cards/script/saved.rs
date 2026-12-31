@@ -36,9 +36,12 @@ fn file(widget: &str) -> Option<PathBuf> {
 }
 
 /// For a widget that's removed, with its keys.
-pub fn forget(widget: &str) {
-    if let Some(file) = file(widget) {
-        let _ = std::fs::remove_file(file);
+pub fn forget(widget: &str) -> Result<(), String> {
+    match file(widget).map(std::fs::remove_file) {
+        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("The widget is gone, but its settings can’t be removed: {error}"))
+        }
+        _ => Ok(()),
     }
 }
 

@@ -47,7 +47,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-const CLASS: PCWSTR = w!("DriftglassCard");
+pub const CLASS: PCWSTR = w!("DriftglassCard");
 const READY_MADE: [(&str, &str); 1] = [("system", include_str!("system.json"))];
 /// Before the id of an extension, a `/` and the id of one of its widgets.
 pub const EXTENSION: &str = "extension:";
@@ -280,7 +280,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             let _ = TranslateMessage(&message); // for what's typed
             DispatchMessageW(&message);
         }
-        if let Some(card) = CARD.take() {
+        if let Some(mut card) = CARD.take() {
             card.save();
         }
         Ok(())
@@ -453,9 +453,7 @@ impl Card {
             // Maybe another widget got a new one.
             self.stop_if_blocked();
         }
-        if std::mem::take(&mut self.is_unsaved) {
-            self.save();
-        }
+        self.save();
         if is_changed {
             self.update();
         }
@@ -543,6 +541,7 @@ impl Card {
                 return Err(BLOCKED.into());
             }
         }
+        script::installed::note(folder, &origin, &remembered);
         let Package { manifest, script, .. } = package;
         if !remembered.allows(&origin, manifest.get("needs")) {
             self.stop_script();

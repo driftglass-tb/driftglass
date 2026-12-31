@@ -279,24 +279,25 @@ function scriptWidgets() {
   window.addEventListener('focus', draw);
   draw();
 
-  const install = async (x, box, agreed) => {
+  const install = async (x, box, agreed = '') => {
     try {
-      const asks = JSON.parse(await call('installWidget', { key: x.key, agreed: +agreed }));
-      if (!asks.length) { toast(`${x.title} is ${x.state === 'update' ? 'up to date' : 'in Add widget'}.`); return redraw(); }
+      const asks = JSON.parse(await call('installWidget', { key: x.key, agreed }));
+      if (!asks.package) { toast(`${x.title} is ${x.state === 'update' ? 'up to date' : 'in Add widget'}.`); return redraw(); }
       // What it can do, before anything of it is here.
-      box.replaceChildren(asks[0].nothing ? '' : h('div', { class: 'note' }, x.state === 'update' ? 'The new version can:' : 'It can:'),
-        ...asks.map(ask => ask.nothing ? h('div', {}, ask.nothing) : h('div', {}, `• ${ask.what}${ask.isNew ? ' (new)' : ''}`, ask.detail && h('div', { class: 'note' }, ask.detail))),
-        h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => install(x, box, true) }, x.state === 'update' ? 'Update' : 'Install'), h('button', { onclick: browse }, 'Not now')));
+      box.replaceChildren(!asks.lines.length ? '' : h('div', { class: 'note' }, x.state === 'update' ? 'The new version can:' : 'It can:'),
+        ...asks.lines.map(ask => h('div', {}, `• ${ask.what}${ask.isNew ? ' (new)' : ''}`, ask.detail && h('div', { class: 'note' }, ask.detail))),
+        asks.note && h('div', {}, asks.note),
+        h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => install(x, box, asks.package) }, x.state === 'update' ? 'Update' : 'Install'), h('button', { onclick: browse }, 'Not now')));
     } catch (e) { fail(e); browse(); }
   };
   const browse = () => call('widgetOffers').then(JSON.parse).then(found => {
     offered.replaceChildren(...found.map(x => {
       const box = h('div', { class: 'col', style: 'gap:5px' });
       const action = x.state === 'update' ? 'Update' : 'Install';
-      const button = h('button', { class: 'main', 'aria-label': `${action} ${x.title}`, onclick: () => { button.disabled = true; install(x, box, false); } }, action);
+      const button = h('button', { class: 'main', 'aria-label': `${action} ${x.title}`, onclick: () => { button.disabled = true; install(x, box); } }, action);
       return h('div', { class: 'setting' }, h('div', { class: 'head' }, h('div', { class: 'fill' }, name(x), lines([x.description])),
-        h('button', { class: 'plain dim', 'aria-label': `See where ${x.title} comes from`, onclick: () => call('open', { target: `https://github.com/${x.source.repository}/tree/${x.source.commit}/${x.source.folder}` }).catch(fail) }, 'Source ↗'),
-        x.state === 'installed' ? h('span', { class: 'note' }, 'Installed') : button), box);
+        h('button', { class: 'plain dim', 'aria-label': `See where ${x.title} comes from`, onclick: () => call('open', { target: `https://github.com/${x.source.repository}/tree/${x.source.commit}/${x.source.folder.split('/').map(encodeURIComponent).join('/')}` }).catch(fail) }, 'Source ↗'),
+        x.state === 'installed' ? h('span', { class: 'note' }, 'Installed') : x.state === 'newer' ? h('span', { class: 'note' }, 'You have a newer version') : button), box);
     }));
     if (!found.length) offered.replaceChildren(h('div', { class: 'setting dim' }, 'There are none yet.'));
     filter();

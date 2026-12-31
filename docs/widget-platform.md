@@ -252,7 +252,8 @@ Driftglass. They aren't the certificates that Windows checks for programs.
 
 ## The toolkit
 
-An extension from the catalog, with full access like any extension that runs programs. It needs Node.js.
+An extension, with full access like any other that runs programs. It needs Node.js. [Making widgets](widgets.md#start)
+says how to get it.
 
 - **New widget** makes one that works.
 - **Try it** opens it in a real window, and again on every save. Mistakes point to the line.
