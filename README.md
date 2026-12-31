@@ -74,8 +74,8 @@ To publish a release, update the version in `Cargo.toml`, merge that change, the
 matching `v` tag to the merged commit (for example, `v0.1.0`). GitHub Actions builds the
 installer and portable executable and attaches both to a GitHub Release for that tag.
 
-It also makes a signed `.vly` for VlyGet from [`vlyget.json`](vlyget.json), once
-[that's turned on](https://github.com/vlyget/vlyget/blob/master/docs/publishing.md#letting-github-sign-an-app).
+It also makes a `.vly` for VlyGet from [`vlyget.json`](vlyget.json), once
+[that's turned on](https://github.com/vlyget/vlyget/blob/master/docs/publishing.md#an-app).
 Don't pack 0.6.0 or older. They don't know `--before-uninstall`, and would open the docks instead of
 cleaning up.
 

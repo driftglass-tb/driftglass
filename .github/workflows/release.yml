@@ -12,7 +12,7 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      # Pinned to commits, because a tag can be moved to other code, and this job has the signing key.
+      # Pinned to commits, because a tag can be moved to other code, and this job can publish releases.
       - name: Check out release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,25 +46,15 @@ jobs:
           VLYGET_COMMIT: ${{ vars.VLYGET_COMMIT }}
         run: cargo install --git https://github.com/vlyget/vlyget --rev $env:VLYGET_COMMIT --locked --root "$env:RUNNER_TEMP\vlyget" vlyget-publish
 
-      - name: Pack and sign for VlyGet
+      - name: Pack for VlyGet
         if: vars.VLYGET_COMMIT != ''
         shell: pwsh
-        env:
-          VLYGET_KEY: ${{ secrets.VLYGET_KEY }}
-          VLYGET_PASSPHRASE: ${{ secrets.VLYGET_PASSPHRASE }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $publish = "$env:RUNNER_TEMP\vlyget\bin\vlyget-publish.exe"
-          $key = "$env:RUNNER_TEMP\package.vlykey"
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $package = "dist\driftglass-$version.vly"
-          try {
-            Set-Content -LiteralPath $key -Value $env:VLYGET_KEY
-            & $publish pack dist --manifest vlyget.json --version $version --key $key --out $package
-          } finally {
-            Remove-Item -LiteralPath $key -ErrorAction SilentlyContinue
-          }
-          # Fails if VlyGet doesn't trust the key.
+          & $publish pack dist --manifest vlyget.json --version $version --out $package
           & $publish verify $package
 
       - name: Publish GitHub Release
