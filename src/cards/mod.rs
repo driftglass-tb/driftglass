@@ -19,6 +19,7 @@ use card::{Align, Color, Element, Kind, Text};
 use sources::Source;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 use value::Value;
 use view::Painter;
@@ -40,7 +41,7 @@ const PADDING: f32 = 14.0;
 const FIRST_GAP: (f32, f32) = (10.0, 80.0);
 const TICK_MS: u32 = 1000;
 
-/// From a background thread: `lparam` is a `Box<Arrived>`.
+/// From a background thread: there's something in `Card::arrivals`.
 const WM_ARRIVED: u32 = WM_APP + 1;
 
 struct Arrived {
@@ -60,6 +61,7 @@ struct Card {
     version: usize,
     card: Value,
     sources: Vec<Source>,
+    arrivals: (Sender<Arrived>, Receiver<Arrived>),
     /// What the sources gave, by their name.
     data: Vec<(String, Value)>,
     /// From the last time that the data could be filled in.
@@ -129,6 +131,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             version: 0,
             card: Value::Null,
             sources: Vec::new(),
+            arrivals: channel(),
             data: Vec::new(),
             items: Vec::new(),
             file_error: None,
@@ -180,10 +183,7 @@ fn first_position() -> AnyResult<(i32, i32)> {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => with_card(Card::tick),
-        WM_ARRIVED => {
-            let arrived = unsafe { Box::from_raw(lp.0 as *mut Arrived) };
-            with_card(|card| card.arrived(*arrived));
-        }
+        WM_ARRIVED => with_card(Card::arrived),
         // It can be dragged by any part of it.
         WM_NCHITTEST => return LRESULT(HTCAPTION as isize),
         WM_NCLBUTTONDBLCLK => {}
@@ -233,14 +233,10 @@ impl Card {
         }
         for source in &mut self.sources {
             let (hwnd, version, name) = (self.hwnd.0 as isize, self.version, source.name.clone());
+            let arrivals = self.arrivals.0.clone();
             let send = move |data| {
-                let arrived = Box::into_raw(Box::new(Arrived { version, source: name, data }));
-                let (hwnd, lp) = (Some(HWND(hwnd as _)), LPARAM(arrived as isize));
-                unsafe {
-                    if PostMessageW(hwnd, WM_ARRIVED, WPARAM(0), lp).is_err() {
-                        drop(Box::from_raw(arrived)); // the card has closed
-                    }
-                }
+                let _ = arrivals.send(Arrived { version, source: name, data });
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
             };
             if let Some(data) = source.refresh(send) {
                 store(&mut self.data, &source.name, data);
@@ -261,6 +257,7 @@ impl Card {
 
     fn try_load(&mut self, json: &str) -> Result<(), String> {
         let card = Value::parse(json).ok_or("This isn’t valid JSON.")?;
+        card::check(card.get("body"))?;
         let sources = sources::read(&card)?;
         let asked = |card: &Value| card.get("driftglass").get("sources").clone();
         // Then the data it already has is still right.
@@ -276,14 +273,15 @@ impl Card {
         Ok(())
     }
 
-    fn arrived(&mut self, arrived: Arrived) {
-        if arrived.version != self.version {
-            return;
-        }
-        if let Some(source) = self.sources.iter_mut().find(|source| source.name == arrived.source) {
-            source.arrived();
-            store(&mut self.data, &arrived.source, arrived.data);
-            self.update();
+    fn arrived(&mut self) {
+        while let Ok(Arrived { version, source: name, data }) = self.arrivals.1.try_recv() {
+            if version == self.version
+                && let Some(source) = self.sources.iter_mut().find(|source| source.name == name)
+            {
+                source.arrived();
+                store(&mut self.data, &name, data);
+                self.update();
+            }
         }
     }
 

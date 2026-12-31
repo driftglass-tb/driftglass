@@ -78,6 +78,16 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
     elements(&body, "body")
 }
 
+/// Finds mistakes in any `${...}`, also where there's no data for it yet.
+pub fn check(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Text(text) => fill(text, Scope { root: &Value::Null, data: &Value::Null, index: 0 }).map(|_| ()),
+        Value::List(items) => items.iter().try_for_each(check),
+        Value::Object(fields) => fields.iter().try_for_each(|(_, value)| check(value)),
+        _ => Ok(()),
+    }
+}
+
 /// Fills in the data, repeats what has `$data` with a list, and leaves out what has a
 /// `$when` that isn't true.
 fn expand(value: &Value, scope: Scope, count: &mut usize) -> Result<Value, String> {
@@ -327,6 +337,13 @@ mod tests {
         assert!(build(&Value::parse("{}").unwrap(), &Value::Null).is_err());
         let list = format!("[{}0]", "0,".repeat(MOST_ITEMS));
         assert!(body(r#"[{"type":"TextBlock","$data":"${$root}"}]"#, &list).is_err());
+    }
+
+    #[test]
+    fn finds_mistakes_without_data() {
+        let hidden = r#"[{"type":"TextBlock","$when":"${data}","text":"${rnd(data)}"}]"#;
+        assert_eq!(body(hidden, "{}"), Ok(Vec::new()));
+        assert!(check(&Value::parse(hidden).unwrap()).unwrap_err().contains("rnd"));
     }
 
     #[test]
