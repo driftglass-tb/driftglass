@@ -90,6 +90,8 @@ test('a widget says exactly what it needs', () => {
     [{ before: 'let every = 5;', needs: 'now: clock({ every })' }, /has to be a constant/],
     [{ before: 'const options = { every: 5 };', needs: 'now: clock(options)' }, /has to be a constant/],
     [{ needs: 'data: http.get("https://example.com/{city}", number)', view: '({ data }) => show(data, (n) => text(n))' }, /isn’t one of the settings/],
+    [{ before: 'const options = ({ every: 5 }); options.every = 10;', needs: 'now: clock(options)' }, /has to be a constant/],
+    [{ needs: 'now: clock(), cpu: clock()', view: '({ now, cpu: _other }) => text(now)' }, /“cpu” isn’t used/],
     [{ needs: 'data: http.get("http://example.com/", number)', view: '({ data }) => show(data, (n) => text(n))' }, /not assignable/],
     [{ needs: 'data: f.json("{home}/a.json", number)', view: '({ data }) => text(data.value)' }, /'value' does not exist/],
   ]) {
@@ -133,7 +135,7 @@ test('there is no way around the types', () => {
 });
 
 test('other files are part of it, but not from outside', () => {
-  const main = { 'widget.ts': simple({ before: 'import { a, Every } from "./parts/a"; export const b = a;', needs: 'now: clock({ every: Every })' })['widget.ts'] };
+  const main = { 'widget.ts': `import { a, Every } from "./parts/a";\n${simple({ before: 'export const b = a;', needs: 'now: clock({ every: Every })' })['widget.ts']}` };
   const part = { 'parts/a.ts': 'import { c } from "./c"; export const a = c + 1; export const Every = 5;', 'parts/c.ts': 'export const c = 5;' };
   const { errors, files } = make({ ...main, ...part });
   assert.deepEqual(errors, []);
@@ -147,6 +149,37 @@ test('other files are part of it, but not from outside', () => {
     assert.match(linked.errors.join('\n'), /Cannot find module/);
   } finally {
     rmSync(outside, { recursive: true });
+  }
+});
+
+test('a few constants cannot take forever', () => {
+  const chain = Array.from({ length: 60 }, (_, n) => `const s${n + 1} = object({ a: s${n}, b: s${n} });`).join(' ');
+  const parts = last => ({ before: `const s0 = string; ${chain}`, needs: `data: f.json("{home}/a.json", ${last})`, view: '({ data }) => show(data, () => text("a"))' });
+  const start = Date.now();
+  assert.match(errors(parts('s60')), /too much|excessively deep/);
+  const texts = Array.from({ length: 40 }, (_, n) => `const t${n + 1} = t${n} + t${n};`).join(' ');
+  assert.match(errors({ before: `const t0 = "a"; ${texts}`, needs: 'page: link(`https://a.com`), t: setting.text(t40)', view: '({ page, t }) => button(t, page)' }), /too much/);
+  assert.ok(Date.now() - start < 20_000);
+});
+
+test('what is written runs like the source', () => {
+  const main = before => ({ 'widget.ts': simple({ before })['widget.ts'], 'help.ts': 'export interface Label { a: string } export const b = 5;' });
+  for (const [before, message] of [
+    ['export const c = b; import { b } from "./help";', /Imports go at the top/],
+    ['await Promise.resolve(5);', /only works in a function/],
+    ['const exports = 5; export const c = exports;', /can’t be used as a name|reserves name/],
+    ['export { Label } from "./help";', /export type/],
+    ['import "./helpp";', /Cannot find module/],
+  ]) {
+    assert.match(make(main(before)).errors.join('\n'), message, before);
+  }
+  for (const before of [
+    'export type { Label } from "./help";',
+    'export const c = async () => { await Promise.resolve(5); };',
+    'export const c = (a: number) => `${a} // @ts-ignore ${a} /* @ts-ignore */`;',
+    'export const c = /[/]\\/ @ts-/;',
+  ]) {
+    assert.deepEqual(make(main(before)).errors, [], before);
   }
 });
 

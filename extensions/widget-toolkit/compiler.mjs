@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 export const version = '1.0';
 const format = 1;
-const longestScript = 1 << 20;
+// What Driftglass reads at most, in bytes.
+const largest = { 'widget.js': 1 << 20, 'widget.json': 256 << 10 };
+// Of everything in a constant, so that a few of them can't become a lot.
+const mostParts = 20_000;
 const types = join(dirname(fileURLToPath(import.meta.url)), 'driftglass.d.ts');
 const slashes = path => path.replaceAll('\\', '/');
 
@@ -59,12 +62,14 @@ export function compile(folder, ts, about = {}) {
     allowUnreachableCode: false,
     allowUnusedLabels: false,
     exactOptionalPropertyTypes: true,
+    isolatedModules: true, // every file is written without looking at the others
     lib: ['lib.es2023.d.ts'],
     module: ts.ModuleKind.ESNext, // for checking, because it's written as something else
     moduleDetection: ts.ModuleDetectionKind.Force,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     noFallthroughCasesInSwitch: true,
     noImplicitReturns: true,
+    noUncheckedSideEffectImports: true,
     noUncheckedIndexedAccess: true,
     noUnusedLocals: true,
     noUnusedParameters: true,
@@ -91,10 +96,13 @@ export function compile(folder, ts, about = {}) {
   try {
     const manifest = describe(ts, checker, program.getSourceFile(entry));
     const script = bundle(ts, checker, own, entry, root);
-    if (script.length > longestScript) return { errors: ['The widget is larger than 1 MB.'] };
     const hash = createHash('sha256').update(script).digest('hex');
     const all = { format, ...manifest, ...about, compiler: version, files: { 'widget.js': hash } };
-    return { errors, files: { 'widget.json': `${JSON.stringify(all, null, 2)}\n`, 'widget.js': script } };
+    const files = { 'widget.json': `${JSON.stringify(all, null, 2)}\n`, 'widget.js': script };
+    for (const [name, text] of Object.entries(files)) {
+      if (Buffer.byteLength(text) > largest[name]) return { errors: [`${name} would be larger than ${largest[name] >> 10} KB.`] };
+    }
+    return { errors, files };
   } catch (error) {
     if (!(error instanceof Mistake)) throw error;
     say(error.node, error.message);
@@ -102,7 +110,9 @@ export function compile(folder, ts, about = {}) {
   }
 }
 
-const isIn = (root, path) => slashes(resolve(path)).toLowerCase().startsWith(`${slashes(root)}/`.toLowerCase());
+// Only Windows doesn't care about capitals.
+const same = path => (process.platform === 'win32' ? slashes(path).toLowerCase() : slashes(path));
+const isIn = (root, path) => same(resolve(path)).startsWith(`${same(root)}/`);
 
 /** Only gives files of the widget itself, and those of TypeScript. */
 function host(ts, options, root) {
@@ -133,15 +143,22 @@ function host(ts, options, root) {
 /** Finds the ways around the types. */
 function checkStrict(ts, checker, file, say) {
   const text = file.getFullText();
-  const scan = ts.createScanner(ts.ScriptTarget.ES2023, false, ts.LanguageVariant.Standard, text);
-  for (let token = scan.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scan.scan()) {
-    // Scanning on its own can't always tell a regular expression or template, but those can't hide one.
-    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
-      if (/@ts-/.test(scan.getTokenText())) {
-        const { line } = file.getLineAndCharacterOfPosition(scan.getTokenStart());
-        say({ getSourceFile: () => file, getStart: () => scan.getTokenStart() }, `Comments with @ts- aren’t allowed (line ${line + 1}).`);
-      }
+  // Between the parts of the language, so not in a text that looks like a comment.
+  const comments = node => {
+    const children = node.getChildren(file);
+    if (children.length) return children.forEach(comments);
+    const from = node.getFullStart();
+    const all = [...(ts.getLeadingCommentRanges(text, from) ?? []), ...(ts.getTrailingCommentRanges(text, from) ?? [])];
+    for (const { pos, end } of all) {
+      if (/@ts-/.test(text.slice(pos, end))) say({ getSourceFile: () => file, getStart: () => pos }, 'Comments with @ts- aren’t allowed.');
     }
+    return undefined;
+  };
+  comments(file);
+  // What's written runs from top to bottom, so everything has to be there by then.
+  const first = file.statements.findIndex(statement => !ts.isImportDeclaration(statement));
+  for (const late of file.statements.slice(Math.max(first, 0))) {
+    if (ts.isImportDeclaration(late)) say(late, 'Imports go at the top of a file.');
   }
   if (file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length) {
     say(file, 'References to other types aren’t allowed.');
@@ -163,7 +180,10 @@ function checkStrict(ts, checker, file, say) {
     else if (node.kind === ts.SyntaxKind.DeclareKeyword || ts.isModuleDeclaration(node)) say(node, '“declare” and “namespace” aren’t allowed.');
     else if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken) say(node, '“!” isn’t allowed.');
     else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) say(node, '“import()” isn’t allowed.');
-    else if (ts.isImportTypeNode(node) || ts.isImportEqualsDeclaration(node) || ts.isMetaProperty(node)) say(node, 'Use an ordinary import.');
+    else if (ts.isAwaitExpression(node) && !inFunction(node)) say(node, '“await” only works in a function.');
+    else if (ts.isIdentifier(node) && ['exports', 'require'].includes(node.text) && ts.isDeclaration(parent) && parent.name === node && !ts.isPropertyAssignment(parent)) {
+      say(node, `“${node.text}” can’t be used as a name.`);
+    } else if (ts.isImportTypeNode(node) || ts.isImportEqualsDeclaration(node) || ts.isMetaProperty(node)) say(node, 'Use an ordinary import.');
     else if (['eval', 'Function', 'Intl', 'globalThis', 'WebAssembly'].some(name => isGlobal(node, name))) {
       say(node, `“${node.text}” isn’t there for widgets.`);
     } else if (isGlobal(node, 'Date') && !ts.isTypeNode(parent)) {
@@ -176,6 +196,7 @@ function checkStrict(ts, checker, file, say) {
     }
     ts.forEachChild(node, visit);
   };
+  const inFunction = node => Boolean(ts.findAncestor(node, ts.isFunctionLike));
   const isAny = node => (checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) !== 0;
   visit(file);
 }
@@ -206,12 +227,12 @@ function describe(ts, checker, file) {
   const wanted = parts.get('needs');
   if (!ts.isObjectLiteralExpression(wanted)) throw new Mistake(wanted, 'Write out the needs here.');
   const all = value('needs');
-  checkUse(ts, wanted, all, parts.get('view'));
+  checkUse(ts, checker, wanted, all, parts.get('view'));
   return { id, title, description: about, version: release, size, needs: all };
 }
 
 /** Every need has to be used, by the view or by a web request. */
-function checkUse(ts, wanted, all, view) {
+function checkUse(ts, checker, wanted, all, view) {
   const parameter = view.parameters?.[0];
   const names = parameter && ts.isObjectBindingPattern(parameter.name) ? parameter.name.elements : [];
   if (Object.keys(all).length && !names.length && !Object.values(all).every(need => need.type === 'setting.secret')) {
@@ -220,7 +241,7 @@ function checkUse(ts, wanted, all, view) {
   const used = new Set();
   for (const name of names) {
     if (name.dotDotDotToken) throw new Mistake(name, 'Name every need here.');
-    used.add((name.propertyName ?? name.name).text);
+    if (isUsed(ts, checker, name.name, view.body)) used.add((name.propertyName ?? name.name).text);
   }
   for (const need of Object.values(all).filter(need => need.type === 'http.get')) {
     for (const text of [need.address, ...Object.values(need.headers ?? {})]) {
@@ -232,6 +253,18 @@ function checkUse(ts, wanted, all, view) {
   }
   const unused = wanted.properties.find(need => !used.has(need.name.text));
   if (unused) throw new Mistake(unused, `“${unused.name.text}” isn’t used, so it can’t be asked for.`);
+}
+
+/** Whether a name is used for something, and not only there. */
+function isUsed(ts, checker, name, body) {
+  if (!ts.isIdentifier(name)) return name.elements.some(part => part.name && isUsed(ts, checker, part.name, body));
+  const symbol = checker.getSymbolAtLocation(name);
+  const uses = node => {
+    if (ts.isShorthandPropertyAssignment(node) && checker.getShorthandAssignmentValueSymbol(node) === symbol) return true;
+    if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === symbol) return true;
+    return ts.forEachChild(node, uses) ?? false;
+  };
+  return uses(body);
 }
 
 /** The name in "driftglass", such as `files.json`. Nothing for anything else. */
@@ -248,9 +281,22 @@ function nameOf(ts, checker, node) {
   return ts.isModuleDeclaration(declaration) ? '*' : symbol.name;
 }
 
-/** The value of a constant, without running anything. */
-function evaluate(ts, checker, node) {
-  const value = node => evaluate(ts, checker, node);
+/** The value of a constant, without running anything. `known` has those that were already found. */
+function evaluate(ts, checker, node, known = new Map()) {
+  const found = find(ts, checker, node, known);
+  // The same constant can be in many places, and is written out in all of them.
+  const sizes = new Map();
+  const size = value => {
+    if (value === null || typeof value !== 'object') return 1;
+    if (!sizes.has(value)) sizes.set(value, Object.values(value).reduce((sum, part) => sum + size(part), 1));
+    return sizes.get(value);
+  };
+  if (size(found) > mostParts) throw new Mistake(node, 'This is too much.');
+  return found;
+}
+
+function find(ts, checker, node, known) {
+  const value = node => find(ts, checker, node, known);
   const wrong = () => new Mistake(node, 'This has to be a constant, so that it’s known when the widget is built.');
   if (ts.isStringLiteralLike(node)) return node.text;
   if (ts.isNumericLiteral(node)) return Number(node.text);
@@ -300,9 +346,19 @@ function evaluate(ts, checker, node) {
     const isConstant = declaration && ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name)
       && declaration.initializer && declaration.parent.flags & ts.NodeFlags.Const;
     // Objects can be changed after they're made. Shapes and needs can't be.
-    const changes = isConstant && [ts.isObjectLiteralExpression, ts.isArrayLiteralExpression].some(is => is(declaration.initializer));
+    let inside = isConstant && declaration.initializer;
+    while (inside && (ts.isParenthesizedExpression(inside) || ts.isAsExpression(inside) || ts.isSatisfiesExpression(inside))) inside = inside.expression;
+    const changes = inside && (ts.isObjectLiteralExpression(inside) || ts.isArrayLiteralExpression(inside));
     if (!isConstant || changes) throw new Mistake(at, 'This has to be a constant, so that it’s known when the widget is built.');
-    return evaluate(ts, checker, declaration.initializer);
+    if (!known.has(symbol)) {
+      known.set(symbol, undefined); // which is also what's found if it needs itself
+      const own = find(ts, checker, declaration.initializer, known);
+      if (typeof own === 'string' && own.length > mostParts) throw new Mistake(at, 'This is too much.');
+      known.set(symbol, own);
+    }
+    const own = known.get(symbol);
+    if (own === undefined) throw new Mistake(at, 'This constant needs itself.');
+    return own;
   }
 }
 
