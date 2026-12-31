@@ -113,8 +113,8 @@ Details that matter:
   followed. The address that it really connects to can't be this PC or on the local network, whether
   `needs` has a name or a number.
 - **With a proxy** in Windows' settings, that one connects, so we can't see where to. Then what we find for the
-  name can't be on the local network. A proxy could find something else, but that would also need a certificate
-  for the same name. Proxies that want a sign-in don't work.
+  name can't be on the local network. A proxy could still find something else, and connect to that. But without a
+  certificate for the same name, nothing is sent to it or comes back. Proxies that want a sign-in don't work.
 - **Settings** are ours: right-click a widget to fill them in. A widget can read them, but not change them.
   Secrets are encrypted by Windows for this user.
 - **Files:** only JSON, only reading, and only below `{home}`, `{appdata}` or `{localappdata}`, on a drive of

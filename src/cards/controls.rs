@@ -174,12 +174,13 @@ impl Card {
         self.scroll(part, by);
     }
 
-    /// Whether there's something to scroll. That's only the first one, or the one that's in use.
+    /// Whether there's something to scroll. That's the one that's in use, or else the first one.
     fn scroll_with(&mut self, key: VIRTUAL_KEY) -> bool {
         let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
         let used = self.usage.focus.and_then(|focus| controls.nth(focus)?.within);
-        let Some(part) = used.or_else(|| self.placed.iter().position(|placed| placed.scroll().is_some())) else { return false };
-        let page = self.placed[part].area.bottom - self.placed[part].area.top - NOTCH / 2.0;
+        let Some(part) = used.or_else(|| self.placed.iter().position(|placed| placed.scroll().is_some_and(|scroll| scroll.hidden > 0.0))) else { return false };
+        let page = self.placed[part].area.bottom - self.placed[part].area.top;
+        let page = page - (page / 4.0).min(NOTCH / 2.0); // some of it stays in sight
         let by = match key {
             VK_UP => -NOTCH,
             VK_DOWN => NOTCH,
@@ -282,7 +283,7 @@ impl Card {
                 }
             }
             (VK_RETURN | VK_SPACE, Some(Control::Button(action))) => self.act(action.clone()),
-            (_, Some(Control::Input(input))) => return self.edit(key, input),
+            (_, Some(Control::Input(input))) => return self.edit(key, input) || self.scroll_with(key),
             _ => {
                 let canvas = focused.or_else(|| self.only_canvas());
                 let (Some(Control::Canvas { key: Some(function), .. }), Some(name)) = (canvas, key_name(key)) else {

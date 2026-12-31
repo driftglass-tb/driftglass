@@ -23,6 +23,7 @@ const GRAPH_VALUES: usize = 60;
 
 /// The bar, with the space next to it.
 const SCROLL_BAR: f32 = 10.0;
+const LOWEST_SCROLL: f32 = 20.0;
 
 const CONTROL_HEIGHT: f32 = 32.0;
 const CONTROL_PADDING: f32 = 12.0;
@@ -117,6 +118,8 @@ pub struct Painter {
     accent: Accent,
     /// Of the package, by their name.
     images: HashMap<String, ID2D1Bitmap>,
+    /// Where the screen ends, so that everything in a scrolled part can be reached.
+    pub lowest: f32,
 }
 
 /// One line of ordinary text.
@@ -135,7 +138,7 @@ fn label(text: &str) -> Text {
 impl Painter {
     pub fn new(factory: ID2D1Factory) -> Result<Self> {
         let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-        Ok(Self { factory, write, accent: Accent::load(), images: HashMap::new() })
+        Ok(Self { factory, write, accent: Accent::load(), images: HashMap::new(), lowest: f32::MAX })
     }
 
     /// In place of the ones that it had.
@@ -248,10 +251,11 @@ impl Painter {
                 }
                 Kind::Scroll { name, height, items } => {
                     let part = placed.len();
+                    let height = height.min(self.lowest - y).max(LOWEST_SCROLL);
                     let scroll = Scroll { name: name.clone(), hidden: 0.0, offset: 0.0 };
                     placed.push(Placed::new(rect(left, y, left + width, y), Shape::Scroll(scroll), None));
                     let mut bottom = self.place(items, (left, y), width, placed)?;
-                    if bottom - y > *height {
+                    if bottom - y > height {
                         placed.truncate(part + 1);
                         bottom = self.place(items, (left, y), (width - SCROLL_BAR).max(0.0), placed)?;
                     }

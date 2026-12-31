@@ -744,11 +744,12 @@ impl Card {
             "large" => (352.0, 348.0),
             _ => (352.0, 168.0),
         };
+        self.painter.lowest = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - PADDING;
         let mut placed = Vec::new();
         let inside = width - 2.0 * PADDING;
         let ours = if self.is_asking {
             // As many as fit, so that the buttons are always there.
-            let most = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - 2.0 * PADDING;
+            let most = self.painter.lowest - PADDING;
             self.ask_count = LINES;
             loop {
                 let view = self.ask_view();
