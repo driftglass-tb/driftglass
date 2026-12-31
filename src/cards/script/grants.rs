@@ -52,11 +52,13 @@ impl Grant<'_> {
 
 /// Whether it only takes some records, by what's in them.
 fn chooses(shape: &Value) -> bool {
-    match shape {
-        Value::Object(parts) => parts.iter().any(|(kind, inside)| kind == "literal" || chooses(inside)),
-        Value::List(all) => all.iter().any(chooses),
-        _ => false,
-    }
+    let Value::Object(parts) = shape else { return false };
+    parts.iter().any(|(kind, inside)| match (kind.as_str(), inside) {
+        ("literal", _) => true,
+        ("object", Value::Object(fields)) => fields.iter().any(|(_, shape)| chooses(shape)),
+        ("either", Value::List(two)) => two.iter().any(chooses),
+        (_, inside) => chooses(inside),
+    })
 }
 
 /// Whether everything that fits `new` was already given by `old`.
@@ -71,8 +73,9 @@ fn shape_covers(old: &Value, new: &Value) -> bool {
     if let Some(two) = part(new, "either") {
         return two.list().iter().all(|new| shape_covers(old, new));
     }
-    if let Some(two) = part(old, "either") {
-        return two.list().iter().any(|old| shape_covers(old, new));
+    // Which of the two someone's data matched first can't be told from here.
+    if part(old, "either").is_some() {
+        return false;
     }
     // Knowing that something is missing isn't something to ask about.
     if let Some(new) = part(new, "maybe") {
@@ -183,7 +186,12 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
             }
             _ => String::new(),
         };
+        // A name can have anything in it, also what would look like something else here.
+        let is_shown = |c: char| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}');
+        let plain = |text: String| text.chars().map(|c| if is_shown(c) { c } else { '\u{FFFD}' }).collect::<String>();
+        let what = plain(what);
         let mut detail = [scope, names.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
+        detail = plain(detail);
         if detail.chars().count() > LONGEST_DETAIL {
             detail = detail.chars().take(LONGEST_DETAIL).collect::<String>() + "… and more";
         }
@@ -243,6 +251,8 @@ mod tests {
             assert!(lines.contains(&line.to_string()), "{lines:?}");
         }
         assert!(describe(&needs(OLD), Some(&needs(OLD))).iter().all(|line| !line.is_new));
+        let odd = needs(r#"{"a":{"type":"files.json","path":"{home}/a.json","shape":{"object":{"a\n\n\u202Eb":"text"}}}}"#);
+        assert_eq!(describe(&odd, None)[0].detail, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
         assert!(can_leak(&needs(OLD)));
         assert!(!can_leak(&needs(r#"{"site":{"type":"links","site":"https://example.com"},"cpu":{"type":"system.cpu"}}"#)));
     }
@@ -285,7 +295,8 @@ mod tests {
             (r#""number""#, r#""percent""#),
             (r#""text""#, r#"{"literal":"a"}"#),
             (r#"{"maybe":"text"}"#, r#""text""#),
-            (r#"{"either":["text","number"]}"#, r#"{"either":["number",{"literal":"a"}]}"#),
+            (r#""text""#, r#"{"either":["text",{"literal":"a"}]}"#),
+            (r#"{"object":{"literal":"text","b":"text"}}"#, r#"{"object":{"b":"text"}}"#),
             (r#"{"list":{"object":{"a":"text","b":"text"}}}"#, r#"{"list":{"object":{"b":"text"}}}"#),
         ] {
             assert!(covers(old, new), "{old} {new}");
@@ -297,7 +308,10 @@ mod tests {
             (r#"{"object":{"a.b":"text"}}"#, r#"{"object":{"a":{"object":{"b":"text"}}}}"#),
             (r#"{"object":{"a":"text"}}"#, r#"{"object":{"a":"text","b":{"maybe":"text"}}}"#),
             (r#"{"object":{"a":"text"}}"#, r#"{"list":{"object":{"a":"text"}}}"#),
-            (r#"{"either":["text",{"object":{"a":"text"}}]}"#, r#"{"object":{"a":"text","b":"text"}}"#),
+            (
+                r#"{"either":[{"object":{"kind":{"literal":"a"}}},{"object":{"secret":"text"}}]}"#,
+                r#"{"object":{"secret":"text"}}"#,
+            ),
             (r#""text""#, r#""boolean""#),
             (r#"{"object":{"kind":{"literal":"a"},"b":"text"}}"#, r#"{"object":{"b":"text"}}"#),
             (r#"{"object":{"kind":{"literal":"a"}}}"#, r#"{"object":{"kind":{"maybe":{"literal":"a"}}}}"#),
