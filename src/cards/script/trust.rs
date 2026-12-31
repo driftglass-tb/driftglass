@@ -34,12 +34,19 @@ pub struct Origin {
     package: String,
 }
 
+impl Origin {
+    /// For what's kept about it, and its container. It says nothing by itself.
+    pub fn private_name(&self) -> String {
+        sha256(self.identity.as_bytes()).map(|hash| hash[..32].to_string()).unwrap_or_default()
+    }
+}
+
 /// Where a package is from. An error if it can't be used here at all.
 pub fn origin(package: &Package, signature: &str, remembered: &Remembered) -> Result<Origin, String> {
     from_signer(package, sign::check(package.manifest_text.as_bytes(), signature)?, remembered)
 }
 
-fn from_signer(package: &Package, signer: Signer, remembered: &Remembered) -> Result<Origin, String> {
+pub fn from_signer(package: &Package, signer: Signer, remembered: &Remembered) -> Result<Origin, String> {
     let manifest = &package.manifest;
     let is_fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     let id = manifest.get("id").text();
@@ -119,7 +126,19 @@ impl Remembered {
         self.save()
     }
 
-    fn save(&self) -> Result<(), String> {
+    /// It came from the catalog.
+    pub fn approve(&mut self, package: &str) {
+        if !self.catalog.iter().any(|hash| hash == package) {
+            self.catalog.push(package.into());
+        }
+    }
+
+    pub fn forget(&mut self, origin: &Origin) -> Result<(), String> {
+        self.agreed.retain(|(widget, ..)| *widget != origin.identity);
+        self.save()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
         let agreed = self.agreed.iter().map(|(widget, reviewed, needs)| {
             let widget = ("widget", Value::Text(widget.clone()));
             Value::object([widget, ("reviewed", Value::Bool(*reviewed)), ("needs", needs.clone())])

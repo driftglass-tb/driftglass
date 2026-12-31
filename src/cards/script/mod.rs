@@ -1,11 +1,12 @@
 //! Widgets with a script, which get exactly what they say they need.
-//! See docs/widget-platform.md for the plan. So far they only run in debug builds.
+//! See docs/widget-platform.md for how it's made, and docs/widgets.md for making one.
 //!
 //! A widget is a folder with a `widget.json`, which says what it needs, and a `widget.js`.
 //! The script runs in a locked-down process. This one gets the data for it, and draws.
 
 pub mod files;
 mod grants;
+pub mod installed;
 pub mod sandbox;
 pub mod saved;
 pub mod shape;
@@ -141,12 +142,14 @@ pub struct Package {
 impl Package {
     /// Everything is read once, so that what's checked is also what runs.
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let manifest_text = read(folder, MANIFEST, LARGEST_MANIFEST)?;
+        Self::new(read(folder, MANIFEST, LARGEST_MANIFEST)?, read(folder, SCRIPT, worker::LONGEST_SCRIPT)?)
+    }
+
+    fn new(manifest_text: String, script: String) -> Result<Self, String> {
         let manifest = Value::parse(&manifest_text).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
         if manifest.get("format").number() != Some(FORMAT) {
             return Err("This widget needs another version of Driftglass.".into());
         }
-        let script = read(folder, SCRIPT, worker::LONGEST_SCRIPT)?;
         let hash = sha256(script.as_bytes()).map_err(|error| error.message())?;
         if manifest.get("files").get(SCRIPT).text() != hash {
             return Err("This widget was changed after it was built.".into());

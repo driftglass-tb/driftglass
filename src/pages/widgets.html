@@ -783,7 +783,9 @@ function showGallery() {
   const file = h('input', { type: 'file', accept: '.json', hidden: true, onchange: () => file.files[0]?.text().then(importWidget) });
   // These are native cards, which open in a window of their own.
   const extensions = h('div', { class: 'col', style: 'gap:12px' });
-  call('extensionWidgets').then(widgets => widgets.length && extensions.replaceChildren(h('b', {}, 'From extensions'), h('div', { class: 'gallery' },
+  const installed = call('widgets').then(found => found.filter(w => !w.error).map(w => ({ card: 'widget:' + w.name, title: w.title,
+    detail: w.level === 'signed' ? `By ${w.publisher}, not reviewed` : w.description })));
+  Promise.all([installed, call('extensionWidgets')]).then(all => all.flat()).then(widgets => widgets.length && extensions.replaceChildren(h('b', {}, 'Installed'), h('div', { class: 'gallery' },
     widgets.map(w => option('🧩', w.title, w.detail, h('button', { class: 'main', onclick: () => call('openCard', { card: w.card }).then(() => call('close'), e => toast(e.message)) }, 'Open'))))));
   openDialog('Add a widget', h('div', { class: 'col scroll', style: 'gap:12px' },
     h('b', {}, 'Ready-made'),

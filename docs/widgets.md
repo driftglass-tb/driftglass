@@ -3,12 +3,12 @@
 A widget is written in TypeScript. It says what it needs, gets exactly that, and says what to show.
 Driftglass does the rest: getting the data, drawing, and the window.
 
-**This is being built.** Widgets only run in debug builds of Driftglass so far. [The plan](widget-platform.md)
-says what's next, and why it works this way.
+This needs a version of Driftglass after 0.6.0. Why it works this way is in [the design](widget-platform.md).
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 22 or newer, and the **Widget toolkit** extension. Type `widget` in the Start
+You need [Node.js](https://nodejs.org) 22 or newer, and the **Widget toolkit** extension. It isn't in the catalog yet:
+until then, copy [its folder](../extensions/widget-toolkit) to `%APPDATA%\Driftglass\extensions` and turn it on. Type `widget` in the Start
 menu, a space and a name, and choose **New widget called …**. The first time, it asks to download TypeScript.
 
 That makes a folder in `Documents\Driftglass widgets`, opens it, and shows the widget. Change `widget.ts` in
@@ -24,7 +24,7 @@ node toolkit.mjs build "C:\path\to\my-widget"
 node toolkit.mjs publish "C:\path\to\my-widget"
 ```
 
-`build` makes the package, in a folder called `build`. Without a released version that can run it, set `DRIFTGLASS_EXE` to your own debug build.
+`build` makes the package, in a folder called `build`. Set `DRIFTGLASS_EXE` to use another copy of Driftglass.
 
 ## Sharing it
 
@@ -35,8 +35,12 @@ What you build is signed for your own PC, and doesn't run anywhere else. For oth
 3. Press **Create**. [Our workflow](https://github.com/driftglass-tb/widget-builds) builds and signs it, and answers with a
    link. That takes a few minutes, and nobody has to approve it.
 
+People put the folder in the `.zip` in `%APPDATA%\Driftglass\widgets`. Then it's in **Add widget**, in the widgets panel.
 Everyone who gets it sees what it needs before it runs, and that nobody reviewed it. For a new version, raise the
 `version`. People are only asked again if it needs more than before.
+
+**To get it in the catalog,** where people can install it with a click and don't get that warning, open a pull request here.
+[The catalog](../extensions/README.md#widgets) says how.
 
 For a repository of a team, it has to have a `driftglass.json` that says who can publish. The answer to your first try
 says exactly what to put in it.

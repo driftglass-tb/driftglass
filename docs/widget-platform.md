@@ -1,8 +1,8 @@
-# Widget platform: the plan
+# Widget platform
 
-**This is being built**, and [the steps](#order) say how far it is. It's the plan for widgets that people
-write as code, and that get exactly what they say they need. [Making widgets](widgets.md) is how to write one.
-What works in released versions is in [Native cards](cards.md) and [Writing extensions](extensions.md).
+How widgets with code work, and why. They're written in TypeScript, and get exactly what they say they need.
+[Making widgets](widgets.md) is how to make one. This is for versions after 0.6.0. The other kinds are in
+[Native cards](cards.md) and [Writing extensions](extensions.md).
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
 - **A widget lists what it needs.** Driftglass gets those things for it. There's no way to ask for more.
@@ -289,7 +289,7 @@ one processor core. DLLs made by other compilers are never loaded.
 Each step works by itself, and ends with something to try.
 
 1. ✅ **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
-   the view. Only in debug builds. *Done when* the usage widget works without Node.js, and a hostile script
+   the view. *Done when* the usage widget works without Node.js, and a hostile script
    can't open a file that isn't open to every app, reach the web, start a program or hang Driftglass.
 2. ✅ **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
    a small game work, and the canvas has been measured.
@@ -297,14 +297,15 @@ Each step works by itself, and ends with something to try.
    a widget with only the documentation.
 4. ✅ **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
    catalog receipt and a wrong key.
-5. **The catalog,** blocking and the label for full access. Only then is it for everyone.
+5. ✅ **The catalog,** blocking and the label for full access.
 
 What step 1 showed: Windows starts our exe in an AppContainer from a folder of the user, without changing
 its permissions. The process of a script takes 2 to 3 MB, next to 8 MB for the window. The engine makes the
 exe 1 MB larger.
 
-To try it, in a debug build:
+To try one of [ours](../widgets) from its source, sign it for this PC first:
 
 ```powershell
-cargo run -- --card "script:$PWD\widgets\usage\build" # or clock, weather or snake
+cargo run -- --sign-widget "$PWD\widgets\usage\build" # or clock, weather or snake
+cargo run -- --card "script:$PWD\widgets\usage\build"
 ```

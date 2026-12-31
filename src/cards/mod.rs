@@ -16,7 +16,6 @@ use crate::canvas::*;
 use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
-use crate::start::catalog::sha256;
 use crate::start::extensions;
 use crate::surface::Surface;
 use crate::{AnyResult, peek, settings};
@@ -52,7 +51,9 @@ const CLASS: PCWSTR = w!("DriftglassCard");
 const READY_MADE: [(&str, &str); 1] = [("system", include_str!("system.json"))];
 /// Before the id of an extension, a `/` and the id of one of its widgets.
 pub const EXTENSION: &str = "extension:";
-/// Before the folder of a widget with a script.
+/// Before the name of an installed widget with a script.
+pub const WIDGET: &str = "widget:";
+/// Before the folder of one that's somewhere else, for whoever is making it.
 pub const SCRIPT: &str = "script:";
 
 /// In DIPs.
@@ -164,7 +165,7 @@ fn with_card(work: impl FnOnce(&mut Card)) {
 
 /// Shows the card of an extension, in a process of its own.
 pub fn open(which: &str) -> Result<(), String> {
-    if !which.starts_with(EXTENSION) {
+    if !which.starts_with(EXTENSION) && !which.starts_with(WIDGET) {
         return Err("Unknown widget.".into());
     }
     let exe = std::env::current_exe();
@@ -189,9 +190,12 @@ pub fn run(which: &str) -> AnyResult<()> {
         if let Some((id, widget)) = which.strip_prefix(EXTENSION).and_then(|name| name.split_once('/')) {
             (file, extension) = (Some(extensions::card(id, widget)?), Some(id.to_string()));
         }
-        let folder = which.strip_prefix(SCRIPT).filter(|_| cfg!(debug_assertions));
-        if let Some(folder) = folder {
-            file = Some(PathBuf::from(folder).join(script::MANIFEST));
+        let folder = match which.strip_prefix(WIDGET) {
+            Some(name) => Some(script::installed::find(name)?),
+            None => which.strip_prefix(SCRIPT).map(PathBuf::from),
+        };
+        if let Some(folder) = &folder {
+            file = Some(folder.join(script::MANIFEST));
         }
         let glass = settings::transparency_effects()
             .then(|| GlassMaker::new().and_then(|maker| maker.make().map(|glass| (maker, glass))))
@@ -548,8 +552,7 @@ impl Card {
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
         // Every widget its own, so that they can't reach each other.
-        let name = sha256(origin.identity.as_bytes()).map_err(|error| error.message())?;
-        let name = &name[..32];
+        let name = &origin.private_name();
         self.save();
         let saved = Saved::load(name, needs)?;
         let version = self.version + 1;

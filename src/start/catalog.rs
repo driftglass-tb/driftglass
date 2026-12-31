@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::*;
 use windows::core::{HSTRING, PCWSTR};
 
 const GITHUB: &str = "https://raw.githubusercontent.com";
-const LIST: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions/catalog.json";
+pub const LIST: &str = "https://raw.githubusercontent.com/driftglass-tb/driftglass/main/extensions/catalog.json";
 /// In the folder of what was installed from here: which files it got.
 const RECEIPT: &str = ".catalog";
 const MOST_FILES: usize = 20;
@@ -56,7 +56,7 @@ impl Item {
 }
 
 /// Gets the list, or a file of an extension.
-fn fetch(address: &str) -> Result<Vec<u8>, String> {
+pub fn fetch(address: &str) -> Result<Vec<u8>, String> {
     // For trying out changes to the list before they're merged.
     #[cfg(debug_assertions)]
     if let (LIST, Some(file)) = (address, std::env::var_os("DRIFTGLASS_CATALOG")) {
@@ -128,8 +128,13 @@ pub fn remove(id: &str) -> Result<(), String> {
         return Err("That extension is gone.".into());
     }
     extensions::forget_in(&folder, id)?;
+    recycle(&folder.join(id)).map_err(|error| format!("{error} It's turned off."))
+}
+
+/// Moves a folder to the Recycle Bin.
+pub fn recycle(folder: &Path) -> Result<(), String> {
     // It takes a list that ends with an empty one.
-    let path: Vec<u16> = folder.join(id).to_string_lossy().encode_utf16().chain([0, 0]).collect();
+    let path: Vec<u16> = folder.to_string_lossy().encode_utf16().chain([0, 0]).collect();
     let mut job = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(path.as_ptr()),
@@ -140,7 +145,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     if result == 0 && !job.fAnyOperationsAborted.as_bool() {
         Ok(())
     } else {
-        Err("Could not remove its folder. It's turned off.".into())
+        Err("Could not remove its folder.".into())
     }
 }
 
@@ -156,7 +161,7 @@ fn is_id(id: &str) -> bool {
 }
 
 /// Only plain names, so that nothing can end up in another folder.
-fn is_file_name(name: &str) -> bool {
+pub fn is_file_name(name: &str) -> bool {
     let is_fine = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
     (1..=60).contains(&name.len()) && !name.starts_with('.') && !name.ends_with('.') && name.chars().all(is_fine)
 }
@@ -296,7 +301,9 @@ mod tests {
                 files.join(",\n"),
             ));
         }
-        format!("{{\n  \"extensions\": [\n{}\n  ]\n}}\n", items.join(",\n"))
+        let widgets = crate::cards::script::installed::tests::approved(&saved());
+        let widgets = if widgets.is_empty() { "[]".into() } else { format!("[\n{}\n  ]", widgets.join(",\n")) };
+        format!("{{\n  \"extensions\": [\n{}\n  ],\n  \"widgets\": {widgets}\n}}\n", items.join(",\n"))
     }
 
     #[test]

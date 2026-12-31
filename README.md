@@ -193,6 +193,8 @@ explains the rest, and how to get it into the catalog.
 Extensions can run programs with the same access as you have. Those that didn't come from
 the catalog are off until you turn them on, so only do that for those you trust.
 
+**Widgets** can be made in TypeScript too, and only get what they ask for. [Making widgets](docs/widgets.md) explains how.
+
 ## Quick settings
 
 <img src="docs/quick-settings.png" width="315" alt="Quick settings with tiles and sliders">
