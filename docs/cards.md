@@ -83,3 +83,5 @@ and format. `DATE` can end with `, SHORT` or `, LONG`.
 
 They all take a `spacing`. Images, buttons and input aren't supported yet. A type that's missing
 here is a mistake, but other properties that aren't supported are ignored.
+
+Widgets with code are [planned](widget-platform.md).
