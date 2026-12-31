@@ -107,10 +107,12 @@ Details that matter:
   click. It checks then that the address is one from `needs`. Where the site leads after that is up to the
   browser. A widget never reads the clipboard.
 - **Web:** `https://` only, at most every 5 seconds and 1 MB. No cookies or Windows sign-in. Redirects aren't
-  followed, and neither are names that turn out to be this PC or something on the local network.
+  followed. The address that it really connects to can't be this PC or on the local network, whether
+  `needs` has a name or a number.
 - **Files:** only JSON, only reading, and only below `{home}`, `{appdata}` or `{localappdata}`, on a drive of
   this PC. The part before the first `*` or date is the folder that was approved, and needs at least one
   name. Links and junctions below it aren't followed, and the opened file has to be in it before it's read.
+  That folder can be a link itself, for people who moved it to another drive. Widgets can't make links.
 - **Driftglass has limits too:** on the bytes, records and time that a file need takes, and on how much waits
   to be done, for each widget and for all of them together.
 
@@ -121,7 +123,7 @@ and password boxes. Starting programs will never be on the list.
 
 TypeScript with everything strict, and without the ways around it:
 
-- No `any`, casts (other than `as const`), `!`, `// @ts-` comments, `eval`, `new Function` or `import()`.
+- No `any`, casts (other than `as const`), `!`, `@ts-` comments of any kind, `eval`, `new Function` or `import()`.
   What gives `any` in plain TypeScript, such as `JSON.parse`, gives `unknown`.
 - `Date` can calculate and format, but doesn't know what time it is. That's what `clock` is for.
 - Imports are only from `driftglass` and the widget's own files. There are no npm packages at first.
@@ -148,8 +150,8 @@ driftglass.exe, one for each widget        the same exe, locked down
 - The script runs in a process of its own, in an AppContainer without any capabilities. If someone breaks
   out of QuickJS, they're still in there.
 - Each widget has its own AppContainer, so they can't reach each other. The process can't start others, gets
-  no environment variables from the user, and inherits only its pipes to Driftglass. It can still read what
-  Windows lets every app read, such as system files.
+  no environment variables from the user, and inherits only its pipes to Driftglass, which others can't
+  open. It can still read what Windows lets every app read, such as system files.
 - All it can do is send a view, and get data and clicks. Driftglass treats what it sends as hostile:
   checked, and limited in size.
 - The list of needs comes from the signed package. The script can't send or change one.
@@ -215,7 +217,8 @@ folder, so one from someone else could bring its own.
 **Blocking:** a list next to the catalog can block a package, a publisher or a signing key. Like the catalog,
 it comes over HTTPS from the `main` branch, so it doesn't depend on the signing keys. It's fetched once a
 day while there are such widgets, and the last one is kept if that fails. It's checked before a widget
-starts, and a new one also stops those that are running.
+starts, and a new one also stops those that are running. Until there has been one, no widgets start, other
+than your own builds.
 
 This protects against widgets. It can't protect against other programs that already run as the user.
 
@@ -273,7 +276,7 @@ Each step works by itself, and ends with something to try.
 
 1. **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
    the view. Only in debug builds. *Done when* the usage widget works without Node.js, and a hostile script
-   can't open the user's files, reach the web, start a program or hang Driftglass.
+   can't open a file that isn't open to every app, reach the web, start a program or hang Driftglass.
 2. **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
    a small game work, and the canvas has been measured.
 3. **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
