@@ -3,7 +3,7 @@
 A widget is written in TypeScript. It says what it needs, gets exactly that, and says what to show.
 Driftglass does the rest: getting the data, drawing, and the window.
 
-This needs Driftglass 0.7.0 or newer, and a version after that for images from the web and those that aren't `.png`. Why it works this way is in [the design](widget-platform.md).
+This needs Driftglass 0.7.0 or newer, and 0.8.0 for images from the web and those that aren't `.png`. Why it works this way is in [the design](widget-platform.md).
 
 ## Start
 
