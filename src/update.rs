@@ -6,7 +6,7 @@
 
 use crate::panel::quote;
 use crate::start::catalog::sha256;
-use crate::{http, panel};
+use crate::{http, panel, settings};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -185,25 +185,24 @@ pub fn close_running() -> bool {
     true
 }
 
-/// Tells Windows' list of installed apps about the new version, if this copy is on it.
+/// Tells Windows' list of installed apps about the new version, if this copy is on it. Our own
+/// installer and VlyGet each have their own entry.
 fn register(exe: &Path, version: &str) {
-    const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Driftglass");
-    let mut folder = [0u16; 1024];
-    let mut size = size_of_val(&folder) as u32;
-    unsafe {
-        let into = Some(folder.as_mut_ptr().cast());
-        let (name, kind) = (w!("InstallLocation"), RRF_RT_REG_SZ);
-        if RegGetValueW(HKEY_CURRENT_USER, KEY, name, kind, None, into, Some(&mut size)).is_err() {
-            return;
-        }
-        let end = folder.iter().position(|&c| c == 0).unwrap_or(folder.len());
-        let folder = PathBuf::from(String::from_utf16_lossy(&folder[..end]));
-        if exe.parent() == Some(&folder) {
-            let version = HSTRING::from(version);
-            let bytes = (version.len() + 1) * 2; // UTF-16, including the terminator
-            let data = Some(version.as_ptr().cast());
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("DisplayVersion"), REG_SZ.0, data, bytes as u32);
-        }
+    for name in ["Driftglass", "VlyGet.driftglass"] {
+        register_in(&format!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{name}"), exe, version);
+    }
+}
+
+fn register_in(key: &str, exe: &Path, version: &str) {
+    let key = HSTRING::from(key);
+    let folder = settings::read_text(PCWSTR(key.as_ptr()), w!("InstallLocation"));
+    if folder.is_some_and(|folder| exe.parent() == Some(Path::new(&folder))) {
+        let version = HSTRING::from(version);
+        let bytes = (version.len() + 1) * 2; // UTF-16, including the terminator
+        let data = Some(version.as_ptr().cast());
+        let _ = unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, &key, w!("DisplayVersion"), REG_SZ.0, data, bytes as u32)
+        };
     }
 }
 
@@ -246,6 +245,24 @@ mod tests {
         let bytes = fetch(&release.url).unwrap();
         assert!(bytes.starts_with(b"MZ"));
         assert_eq!(sha256(&bytes).unwrap(), release.sha256);
+    }
+
+    #[test]
+    fn only_registers_the_copy_that_is_listed() {
+        let key = format!("Software\\DriftglassTestUpdate{}", std::process::id());
+        let write = |name, text: &str| unsafe {
+            let text = HSTRING::from(text);
+            let (data, bytes) = (Some(text.as_ptr().cast()), (text.len() as u32 + 1) * 2);
+            RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&key), name, REG_SZ.0, data, bytes).ok().unwrap();
+        };
+        let version = || settings::read_text(PCWSTR(HSTRING::from(&key).as_ptr()), w!("DisplayVersion"));
+        write(w!("InstallLocation"), "C:\\apps\\driftglass\\current");
+        write(w!("DisplayVersion"), "1.0.0");
+        register_in(&key, Path::new("C:\\other\\driftglass.exe"), "1.1.0");
+        assert_eq!(version().as_deref(), Some("1.0.0"));
+        register_in(&key, Path::new("C:\\apps\\driftglass\\current\\driftglass.exe"), "1.1.0");
+        assert_eq!(version().as_deref(), Some("1.1.0"));
+        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) };
     }
 
     #[test]

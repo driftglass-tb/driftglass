@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "driftglass",
+  "name": "Driftglass",
+  "description": "Docks, Start menu and quick settings for Windows 11",
+  "license": "MIT",
+  "homepage": "https://github.com/driftglass-tb/driftglass",
+  "files": ["driftglass.exe"],
+  "run": "driftglass.exe",
+  "arch": "x64",
+  "minWindows": "11",
+  "shortcut": true,
+  "updates": "self",
+  "beforeUninstall": ["--before-uninstall"],
+  "helperArgs": ["--watchdog", "--panel", "--timer", "--card", "--script"],
+  "dataFolders": ["%APPDATA%\\Driftglass", "%LOCALAPPDATA%\\Driftglass"],
+  "changes": [
+    "Hides the Windows taskbar while running",
+    "Uses a global keyboard hook",
+    "Can start at login if you turn it on"
+  ],
+  "look": { "icon": "assets/icon.png", "accent": "#8450a0" }
+}
