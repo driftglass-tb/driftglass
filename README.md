@@ -115,7 +115,8 @@ prefer it.
 | **Drag** an app | Move it, pinned or not. Its place is remembered, also when it isn't open |
 | **Hover** over an app | See live previews of its windows |
 | **Hover** over a preview | See that window at full size |
-| **Middle-click** an app | Close its window |
+| **Middle-click** an app | Open a new window of it |
+| **Middle-click** a preview | Close that window |
 | **Right-click** an app | Pin it to the taskbar, or unpin it later |
 | **Right-click** a dock | Open the settings or exit |
 | Click **^** | Open the tray icons, which work as usual |
