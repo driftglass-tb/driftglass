@@ -28,7 +28,9 @@ use view::Painter;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -116,6 +118,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             return Ok(());
         }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _ = end_programs_with_this();
         let ready_made = READY_MADE.iter().find(|(name, _)| *name == which).map(|(_, json)| *json);
         let (mut file, mut extension) = (ready_made.is_none().then(|| PathBuf::from(which)), None);
         if let Some((id, widget)) = which.strip_prefix(EXTENSION).and_then(|name| name.split_once('/')) {
@@ -185,6 +188,19 @@ pub fn run(which: &str) -> AnyResult<()> {
         }
         CARD.take();
         Ok(())
+    }
+}
+
+/// So that a provider that's still busy doesn't stay behind when the card closes.
+unsafe fn end_programs_with_this() -> windows::core::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let size = size_of_val(&limits) as u32;
+    unsafe {
+        // Never closed here: Windows does that when this process ends.
+        let job = CreateJobObjectW(None, None)?;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)?;
+        AssignProcessToJobObject(job, GetCurrentProcess())
     }
 }
 

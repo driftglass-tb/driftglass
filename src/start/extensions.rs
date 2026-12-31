@@ -298,8 +298,9 @@ fn read_list<T>(
             if ids.contains(&id) {
                 return Err("has the id of another one".into());
             }
-            ids.push(id.clone());
-            parse(id, &json)
+            let parsed = parse(id.clone(), &json)?;
+            ids.push(id);
+            Ok(parsed)
         });
         match parsed {
             Ok(item) => read.push(item),
@@ -845,11 +846,11 @@ mod tests {
 
     #[test]
     fn says_what_is_wrong_with_settings() {
-        let json = r#"{"settings":[{"id":"A b","title":"x"},{"id":"a"},{"id":"b","title":"x"},{"id":"b","title":"y"}],
+        let json = r#"{"settings":[{"id":"A b","title":"x"},{"id":"a"},{"id":"b"},{"id":"b","title":"x"},{"id":"b","title":"y"}],
             "commands":[{"title":"x","copy":"x","when":"c"},{"title":"y","copy":"y","when":"b"}]}"#;
         let extension = Extension::parse("x", Path::new(""), json);
-        assert_eq!(extension.errors.len(), 4, "{:?}", extension.errors);
-        assert_eq!(extension.errors[3], "Command 1 needs a setting called c.");
+        assert_eq!(extension.errors.len(), 5, "{:?}", extension.errors);
+        assert_eq!(extension.errors[4], "Command 1 needs a setting called c.");
         assert_eq!((extension.commands.len(), extension.settings.len()), (1, 1));
     }
 
