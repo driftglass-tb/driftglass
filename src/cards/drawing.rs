@@ -1,6 +1,7 @@
 //! What a script draws on a canvas.
 
 use super::value::Value;
+use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -27,6 +28,7 @@ enum Form {
     Arc(Vector2, f32, f32, f32),
     Path(Vec<Vector2>, bool),
     Text { text: String, at: Vector2, size: f32, bold: bool, align: super::card::Align },
+    Image(String, D2D_RECT_F),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +119,11 @@ fn read_shape(parts: &[Value], points: &mut usize) -> Result<Shape, String> {
             bold: style.get("bold").is_true(),
             align: super::card::align(style.get("align")),
         },
+        ("image", [Value::Text(name), x, y, width, height]) => {
+            let (x, y) = (number(x)?, number(y)?);
+            let (right, bottom) = (x + number(width)?.max(0.0), y + number(height)?.max(0.0));
+            Form::Image(name.clone(), D2D_RECT_F { left: x, top: y, right, bottom })
+        }
         _ => return Err(wrong()),
     };
     let (mut fill, stroke) = (color(style.get("fill"))?, color(style.get("stroke"))?);
@@ -132,6 +139,7 @@ pub fn paint(
     brush: &ID2D1SolidColorBrush,
     (factory, write): (&ID2D1Factory, &IDWriteFactory),
     shapes: &[Shape],
+    images: &HashMap<String, ID2D1Bitmap>,
     color: impl Fn(Paint) -> D2D1_COLOR_F,
 ) -> WindowsResult<()> {
     unsafe {
@@ -143,6 +151,12 @@ pub fn paint(
         };
         let round = factory.CreateStrokeStyle(&round, None)?;
         for Shape { form, fill, stroke, width } in shapes {
+            if let Form::Image(name, area) = form {
+                if let Some(image) = images.get(name) {
+                    render.DrawBitmap(image, Some(area), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                }
+                continue;
+            }
             let geometry: Option<ID2D1Geometry> = match form {
                 Form::Arc(center, radius, from, to) if (to - from).abs() < 360.0 => {
                     Some(arc(factory, *center, *radius, *from, *to, fill.is_some())?.into())
@@ -259,9 +273,9 @@ mod tests {
     #[test]
     fn reads_shapes() {
         let all = r##"[["rect",0,0,10,10,{"fill":"#fff8","radius":3}],["circle",5,5,2,{}],["arc",5,5,2,0,90,{"stroke":"accent"}],
-            ["path",[0,0,5,5],{"stroke":"#102030"}],["text","hi",1,2,{"align":"center"}]]"##;
+            ["path",[0,0,5,5],{"stroke":"#102030"}],["text","hi",1,2,{"align":"center"}],["image","a.png",0,0,5,5,{}]]"##;
         let all = shapes(all).unwrap();
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 6);
         assert_eq!(all[0].fill, Some(Paint::Exact(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 136.0 / 255.0 })));
         assert!(all[1].fill.is_some() && all[2].fill.is_none() && all[4].fill.is_some());
     }
@@ -273,6 +287,8 @@ mod tests {
             r#"[["rect",0,0,10,1e9,{}]]"#,
             r#"[["rect",0,0,10,null,{}]]"#,
             r#"[["blob",{}]]"#,
+            r#"[["image",5,0,0,5,5,{}]]"#,
+            r#"[["image","a.png",0,0,5,{}]]"#,
             r#"[["circle",0,0,1]]"#,
             r#"[["path",[0,0,5],{}]]"#,
             r#"[["circle",0,0,1,{"fill":"red"}]]"#,

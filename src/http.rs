@@ -10,7 +10,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Networking::WinSock::SOCKADDR_INET;
-use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR, Result, w};
 
 const TIMEOUT_MS: i32 = 15_000;
 pub const MAX_REPLY: usize = 1 << 20;
@@ -81,7 +81,25 @@ pub fn get(host: &str, path: &str) -> Result<String> {
 /// For widgets that others made: only from the web, and without anything that says who's
 /// asking. `headers` each end with a new line.
 pub fn get_strict(host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
-    get_strict_through(proxy_for(host).as_deref(), host, path, headers)
+    get_strict_by(proxy_for(host).as_deref(), host, path, headers)
+}
+
+/// `proxies` has a `;` between them. The next one is only for when one can't be reached.
+fn get_strict_by(proxies: Option<&str>, host: &str, path: &str, headers: &str) -> Result<Vec<u8>> {
+    let Some(proxies) = proxies else { return get_strict_through(None, host, path, headers) };
+    let is_gone = |error: &Error| {
+        [ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_TIMEOUT]
+            .iter()
+            .any(|code| error.code() == HRESULT::from_win32(*code))
+    };
+    let mut last = Err(not_on_the_web());
+    for proxy in proxies.split(';') {
+        last = get_strict_through(Some(proxy), host, path, headers);
+        if !last.as_ref().is_err_and(is_gone) {
+            break;
+        }
+    }
+    last
 }
 
 fn not_on_the_web() -> Error {
@@ -137,11 +155,12 @@ fn proxy_for(host: &str) -> Option<String> {
 
 /// From such as `proxy:80` or `http=a:80;https=b:80`. Without one for `https://`, it isn't used.
 fn https_proxy(list: &str) -> Option<String> {
-    let mut all = list.split([';', ' ']).filter(|one| !one.is_empty());
-    all.find_map(|one| match one.split_once('=') {
-        Some((kind, proxy)) => kind.eq_ignore_ascii_case("https").then(|| proxy.to_string()),
-        None => Some(one.to_string()),
-    })
+    let all = list.split([';', ' ']).filter(|one| !one.is_empty());
+    let ours = all.filter_map(|one| match one.split_once('=') {
+        Some((kind, proxy)) => kind.eq_ignore_ascii_case("https").then_some(proxy),
+        None => Some(one),
+    });
+    Some(ours.collect::<Vec<_>>().join(";")).filter(|ours| !ours.is_empty())
 }
 
 /// Whether `host` is on the list of what's reached without the proxy, such as `*.example.com`.
@@ -396,7 +415,7 @@ mod tests {
         for (list, proxy) in [
             ("proxy:8080", Some("proxy:8080")),
             ("http=a:80;https=b:81", Some("b:81")),
-            ("a:80;b:81", Some("a:80")),
+            ("a:80 b:81;http=c:82", Some("a:80;b:81")),
             ("http=a:80;socks=c:82", None),
             ("", None),
         ] {
@@ -437,9 +456,9 @@ mod tests {
         }
         assert!(asked.try_recv().is_err());
         // A name that can't be found here could still be one that the proxy knows. It only
-        // hears which site it is.
-        assert!(get_strict_through(Some(&address), "a.invalid", "/secret", "X-Key: secret\r\n").is_err());
-        let asked = asked.recv().unwrap();
+        // hears which site it is. The first one here can't be reached.
+        assert!(get_strict_by(Some(&format!("127.0.0.1:1;{address}")), "a.invalid", "/secret", "X-Key: secret\r\n").is_err());
+        let asked = asked.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(asked.starts_with("CONNECT a.invalid:443 ") && !asked.contains("secret"), "{asked}");
     }
 

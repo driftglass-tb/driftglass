@@ -2,14 +2,16 @@
 // what it needs. It never runs the code of the widget.
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const version = '1.0';
 const format = 1;
 // What Driftglass reads at most, in bytes.
-const largest = { 'widget.js': 1 << 20, 'widget.json': 256 << 10 };
+const largest = { 'widget.js': 1 << 20, 'widget.json': 1 << 20 };
+// Of all images together, as files and once they're drawn. Driftglass has the same limits.
+const mostImages = { bytes: 500 << 10, pixels: 4_000_000, side: 4096 };
 // Of everything in a constant, so that a few of them can't become a lot.
 const mostParts = 200_000;
 const types = join(dirname(fileURLToPath(import.meta.url)), 'driftglass.d.ts');
@@ -96,9 +98,11 @@ export function compile(folder, ts, about = {}) {
   if (errors.length) return { errors };
   try {
     const manifest = describe(ts, checker, program.getSourceFile(entry));
-    const script = bundle(ts, checker, own, entry, root);
+    const images = readImages(ts, checker, own, root);
+    const script = bundle(ts, checker, own, entry, root, images);
     const hash = createHash('sha256').update(script).digest('hex');
     const all = { format, ...manifest, ...about, compiler: version, files: { 'widget.js': hash } };
+    if (images.size) all.images = Object.fromEntries([...images].map(([name, data]) => [name, data.toString('base64')]));
     const files = { 'widget.json': `${JSON.stringify(all, null, 2)}\n`, 'widget.js': script };
     for (const [name, text] of Object.entries(files)) {
       if (Buffer.byteLength(text) > largest[name]) return { errors: [`${name} would be larger than ${largest[name] >> 10} KB.`] };
@@ -370,8 +374,40 @@ function find(ts, checker, node, known) {
   }
 }
 
+const imagePath = (root, file, text) => slashes(resolve(dirname(file.fileName), text)).slice(slashes(root).length + 1);
+/** Whether that's one of our images, and not a file of TypeScript with such a name. */
+function isImage(ts, checker, from) {
+  const [declaration] = checker.getSymbolAtLocation(from)?.declarations ?? [];
+  return Boolean(declaration) && ts.isModuleDeclaration(declaration) && from.text.endsWith('.png');
+}
+
+/** Every image that's imported, by its name. */
+function readImages(ts, checker, own, root) {
+  const images = new Map();
+  let [bytes, pixels] = [0, 0];
+  for (const file of own) for (const { moduleSpecifier: from } of file.statements) {
+    if (!from || !isImage(ts, checker, from)) continue;
+    const path = resolve(dirname(file.fileName), from.text);
+    const isThere = /^\.\.?\//.test(from.text) && isIn(root, path) && existsSync(path) && isIn(root, realpathSync(path)) && statSync(path).isFile();
+    if (!isThere) throw new Mistake(from, 'There is no such image in the folder of this widget.');
+    const name = imagePath(root, file, from.text);
+    if (images.has(name)) continue;
+    bytes += statSync(path).size;
+    if (bytes > mostImages.bytes) throw new Mistake(from, `All images together can be up to ${mostImages.bytes >> 10} KB.`);
+    const data = readFileSync(path);
+    if (data.length < 24 || data.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') throw new Mistake(from, 'This isn’t a PNG image.');
+    const [width, height] = [data.readUInt32BE(16), data.readUInt32BE(20)];
+    pixels += width * height;
+    if (Math.max(width, height) > mostImages.side || pixels > mostImages.pixels) {
+      throw new Mistake(from, `Images can be up to ${mostImages.side} pixels wide and high, and ${mostImages.pixels / 1e6} million pixels together.`);
+    }
+    images.set(name, data);
+  }
+  return images;
+}
+
 /** All files of the widget as one, with their types left out. */
-function bundle(ts, checker, own, entry, root) {
+function bundle(ts, checker, own, entry, root, images) {
   const name = file => file.fileName.slice(root.length + 1).replace(/\.ts$/, '');
   const modules = own.map(file => {
     // Imports are written as they were, so this knows which file each of them is.
@@ -379,6 +415,7 @@ function bundle(ts, checker, own, entry, root) {
     for (const statement of file.statements) {
       const from = statement.moduleSpecifier;
       if (!from) continue;
+      if (isImage(ts, checker, from)) found[from.text] = imagePath(root, file, from.text);
       const [declaration] = checker.getSymbolAtLocation(from)?.declarations ?? [];
       if (from.text !== 'driftglass' && declaration && ts.isSourceFile(declaration)) found[from.text] = name(declaration);
     }
@@ -388,6 +425,9 @@ function bundle(ts, checker, own, entry, root) {
     });
     return `  ${JSON.stringify(name(file))}: [${JSON.stringify(found)}, (exports, require) => {\n${outputText}\n}],\n`;
   });
+  for (const name of images.keys()) {
+    modules.push(`  ${JSON.stringify(name)}: [{}, (exports) => { exports.default = { image: ${JSON.stringify(name)} }; }],\n`);
+  }
   return `import * as driftglass from "driftglass";
 const files = {
 ${modules.join('')}};

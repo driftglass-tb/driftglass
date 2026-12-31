@@ -12,12 +12,15 @@ use crate::monitor::Monitor;
 use crate::start::act;
 use crate::start::field::Field;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WHEEL_DELTA, WM_CLOSE};
 
 /// Before the name of a setting, for its input.
 const SETTING: &str = "setting/";
+/// How far a notch of the wheel goes, in DIPs.
+const NOTCH: f32 = 48.0;
 /// More than anyone can do while a script is busy.
 const MOST_EVENTS: usize = 100;
 const LONGEST_COPY: usize = 100_000;
@@ -25,6 +28,10 @@ const LONGEST_COPY: usize = 100_000;
 fn scale(hwnd: HWND) -> f32 {
     Monitor::get(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
         .map_or(1.0, |monitor| monitor.dpi as f32 / 96.0)
+}
+
+fn contains(area: &D2D_RECT_F, (x, y): (f32, f32)) -> bool {
+    (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {
@@ -89,8 +96,7 @@ impl Card {
         let (x, y) = (x as f32 / scale, y as f32 / scale);
         let controls = self.placed.iter().filter(|placed| placed.control.is_some());
         let found = controls.enumerate().find(|(_, placed)| {
-            let area = placed.area;
-            (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
+            contains(&placed.area, (x, y)) && placed.within.is_none_or(|part| contains(&self.placed[part].area, (x, y)))
         });
         found.map(|(index, placed)| (index, (x - placed.area.left, y - placed.area.top)))
     }
@@ -125,6 +131,64 @@ impl Card {
             self.draw();
         }
         self.usage.hover = hover;
+    }
+
+    /// `at` is a place on the screen.
+    pub fn wheel(&mut self, (x, y): (i32, i32), turned: i16) {
+        let mut at = POINT { x, y };
+        if !unsafe { ScreenToClient(self.hwnd, &mut at) }.as_bool() {
+            return;
+        }
+        let scale = scale(self.hwnd);
+        let place = (at.x as f32 / scale, at.y as f32 / scale);
+        let Some(part) = self.placed.iter().position(|placed| placed.scroll().is_some() && contains(&placed.area, place))
+        else {
+            return;
+        };
+        self.scroll(part, -turned as f32 / WHEEL_DELTA as f32 * NOTCH);
+        // Something else can be under it now.
+        let hover = self.control_at((at.x, at.y)).map(|(index, _)| index);
+        if hover != self.usage.hover {
+            self.usage.hover = hover;
+            self.draw();
+        }
+    }
+
+    /// Moves what's in the part at this place in `placed`.
+    fn scroll(&mut self, part: usize, by: f32) {
+        if let Some(scroll) = self.placed[part].scroll() {
+            let offset = (scroll.offset + by).clamp(0.0, scroll.hidden);
+            self.scrolled.insert(scroll.name.clone(), offset);
+            self.draw();
+        }
+    }
+
+    /// Scrolls to a control that was chosen with the keyboard.
+    fn reveal(&mut self, control: usize) {
+        let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
+        let Some((area, part)) = controls.nth(control).and_then(|placed| Some((placed.area, placed.within?))) else { return };
+        let shown = self.placed[part].area;
+        // Its top is what matters if it doesn't fit.
+        let below = (area.bottom - shown.bottom + 4.0).max(0.0).min(area.top - shown.top);
+        let by = if area.top < shown.top { area.top - shown.top - 4.0 } else { below };
+        self.scroll(part, by);
+    }
+
+    /// Whether there's something to scroll. That's only the first one, or the one that's in use.
+    fn scroll_with(&mut self, key: VIRTUAL_KEY) -> bool {
+        let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
+        let used = self.usage.focus.and_then(|focus| controls.nth(focus)?.within);
+        let Some(part) = used.or_else(|| self.placed.iter().position(|placed| placed.scroll().is_some())) else { return false };
+        let page = self.placed[part].area.bottom - self.placed[part].area.top - NOTCH / 2.0;
+        let by = match key {
+            VK_UP => -NOTCH,
+            VK_DOWN => NOTCH,
+            VK_PRIOR => -page,
+            VK_NEXT => page,
+            _ => return false,
+        };
+        self.scroll(part, by);
+        true
     }
 
     pub fn mouse_left(&mut self) {
@@ -214,6 +278,7 @@ impl Card {
                         Some(focus) => (focus + 1) % count,
                     };
                     (self.usage.focus, self.usage.shows_focus) = (Some(next), true);
+                    self.reveal(next);
                 }
             }
             (VK_RETURN | VK_SPACE, Some(Control::Button(action))) => self.act(action.clone()),
@@ -221,7 +286,7 @@ impl Card {
             _ => {
                 let canvas = focused.or_else(|| self.only_canvas());
                 let (Some(Control::Canvas { key: Some(function), .. }), Some(name)) = (canvas, key_name(key)) else {
-                    return false;
+                    return self.scroll_with(key);
                 };
                 self.happened(function, [Value::Text(name)]);
                 return true;

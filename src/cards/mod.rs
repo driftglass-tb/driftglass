@@ -138,6 +138,8 @@ struct Card {
     /// What's on the screen, and how it's used.
     placed: Vec<Placed>,
     usage: Use,
+    /// How far each scrolled part is, by its name.
+    scrolled: HashMap<String, f32>,
     /// What the inputs started with, to notice another value.
     given: HashMap<String, String>,
     /// The first half of a character that's being typed.
@@ -291,6 +293,7 @@ fn show(which: &str, at: Option<(i32, i32)>) -> AnyResult<()> {
             settings_error: None,
             placed: Vec::new(),
             usage: Use::default(),
+            scrolled: HashMap::new(),
             given: HashMap::new(),
             half: None,
             file_error: None,
@@ -389,6 +392,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return LRESULT(if over { HTCLIENT } else { HTCAPTION } as isize);
         }
         WM_MOUSEMOVE => with_card(|card| card.mouse_moved(point(lp), wp.0 & MK_LBUTTON.0 as usize != 0)),
+        // This one has a place on the screen, and not in the window.
+        WM_MOUSEWHEEL => with_card(|card| card.wheel(point(lp), (wp.0 >> 16) as i16)),
         WM_MOUSELEAVE => with_card(Card::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
@@ -605,6 +610,8 @@ impl Card {
         }
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
+        let pictures = script::images::read(manifest.get("images"))?;
+        self.painter.set_images(&self.target, pictures).map_err(|error| error.message())?;
         // Every widget its own, so that they can't reach each other.
         let name = &origin.private_name();
         self.save();
@@ -772,6 +779,7 @@ impl Card {
             bottom = self.painter.place(&error, (PADDING, top), inside, &mut placed)?;
         }
 
+        view::scroll(&mut placed, &self.scrolled);
         self.show_controls(placed);
         let scale = monitor.dpi as f32 / 96.0;
         let screen = monitor.bounds;

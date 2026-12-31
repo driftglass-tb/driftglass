@@ -141,8 +141,11 @@ TypeScript with everything strict, and without the ways around it:
 **These rules help developers. Users don't depend on them**, because a compiler has mistakes that someone
 could use. What protects users is the next part.
 
-The view has the elements that cards have, plus buttons, inputs, and `canvas` for drawing freely. Scrolling,
-images from the package and an HTML-like way of writing can be added later.
+The view has the elements that cards have, plus buttons, inputs, images, scrolling, and `canvas` for drawing
+freely. An HTML-like way of writing can be added later.
+
+Images are PNG files, and are in `widget.json`, so they're signed with the rest. The script only has their names.
+Driftglass reads them with a decoder in safe Rust, and with limits on their size, because they come from others too.
 
 ## Running it
 

@@ -2,6 +2,7 @@
 
 use super::card::{Action, Align, Canvas, Color, Element, Input, Kind, Text, Width};
 use super::drawing::{self, Paint};
+use super::script::images::Picture;
 use crate::accent::Accent;
 use crate::canvas::{TEXT, Target, grey, inset, rect};
 use crate::start::field::Field;
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -18,6 +20,9 @@ const PROGRESS_HEIGHT: f32 = 5.0;
 const GRAPH_HEIGHT: f32 = 52.0;
 /// The graph has room for this many values, with the newest on the right.
 const GRAPH_VALUES: usize = 60;
+
+/// The bar, with the space next to it.
+const SCROLL_BAR: f32 = 10.0;
 
 const CONTROL_HEIGHT: f32 = 32.0;
 const CONTROL_PADDING: f32 = 12.0;
@@ -37,12 +42,47 @@ enum Shape {
     Input,
     /// With how much larger it's shown.
     Canvas(Vec<drawing::Shape>, f32),
+    /// Its name.
+    Image(String),
+    Scroll(Scroll),
+}
+
+/// A part that can be scrolled.
+pub struct Scroll {
+    pub name: String,
+    /// How much of it doesn't fit, and how far it's scrolled.
+    pub hidden: f32,
+    pub offset: f32,
 }
 
 pub struct Placed {
     pub area: D2D_RECT_F,
     shape: Shape,
     pub control: Option<Control>,
+    /// The place in the list of the scrolled part that it's in.
+    pub within: Option<usize>,
+}
+
+impl Placed {
+    fn new(area: D2D_RECT_F, shape: Shape, control: Option<Control>) -> Self {
+        Self { area, shape, control, within: None }
+    }
+
+    pub fn scroll(&self) -> Option<&Scroll> {
+        if let Shape::Scroll(scroll) = &self.shape { Some(scroll) } else { None }
+    }
+}
+
+/// Moves what's in each scrolled part. `offsets` has how far, by its name.
+pub fn scroll(placed: &mut [Placed], offsets: &HashMap<String, f32>) {
+    for index in 0..placed.len() {
+        if let Shape::Scroll(scroll) = &mut placed[index].shape {
+            scroll.offset = offsets.get(&scroll.name).map_or(0.0, |offset| offset.clamp(0.0, scroll.hidden));
+        } else if let Some(offset) = placed[index].within.and_then(|part| placed[part].scroll()).map(|part| part.offset) {
+            placed[index].area.top -= offset;
+            placed[index].area.bottom -= offset;
+        }
+    }
 }
 
 /// Something that can be used, and not only looked at.
@@ -75,6 +115,8 @@ pub struct Painter {
     factory: ID2D1Factory,
     write: IDWriteFactory,
     accent: Accent,
+    /// Of the package, by their name.
+    images: HashMap<String, ID2D1Bitmap>,
 }
 
 /// One line of ordinary text.
@@ -93,7 +135,28 @@ fn label(text: &str) -> Text {
 impl Painter {
     pub fn new(factory: ID2D1Factory) -> Result<Self> {
         let write = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-        Ok(Self { factory, write, accent: Accent::load() })
+        Ok(Self { factory, write, accent: Accent::load(), images: HashMap::new() })
+    }
+
+    /// In place of the ones that it had.
+    pub fn set_images(&mut self, target: &Target, pictures: Vec<Picture>) -> Result<()> {
+        self.images.clear();
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let about = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
+        for Picture { name, width, height, pixels } in pictures {
+            let size = D2D_SIZE_U { width, height };
+            let image = unsafe { target.render.CreateBitmap(size, Some(pixels.as_ptr().cast()), width * 4, &about) }?;
+            self.images.insert(name, image);
+        }
+        Ok(())
+    }
+
+    /// As it is, or `width` wide. Nothing for one that isn't there.
+    fn image_size(&self, name: &str, width: Option<f32>, room: f32) -> (f32, f32) {
+        let Some(image) = self.images.get(name) else { return (0.0, 0.0) };
+        let own = unsafe { image.GetSize() };
+        let width = width.unwrap_or(own.width).min(room);
+        (width, own.height * width / own.width)
     }
 
     /// Adds `items` under each other to `placed`, and says where they end.
@@ -110,7 +173,7 @@ impl Painter {
                 y += item.spacing;
             }
             let mut add = |height: f32, shape| {
-                placed.push(Placed { area: rect(left, y, left + width, y + height), shape, control: None });
+                placed.push(Placed::new(rect(left, y, left + width, y + height), shape, None));
                 y + height
             };
             y = match &item.kind {
@@ -133,7 +196,7 @@ impl Painter {
                 Kind::Container { items, emphasis: true } => {
                     let behind = placed.len();
                     let area = rect(left, y, left + width, y);
-                    placed.push(Placed { area, shape: Shape::Box, control: None });
+                    placed.push(Placed::new(area, Shape::Box, None));
                     let inside = (left + EMPHASIS_PADDING, y + EMPHASIS_PADDING);
                     let room = (width - 2.0 * EMPHASIS_PADDING).max(0.0);
                     let bottom = self.place(items, inside, room, placed)? + EMPHASIS_PADDING;
@@ -155,12 +218,12 @@ impl Painter {
                     let layout = self.layout(&label(text), (taken - 2.0 * CONTROL_PADDING).max(0.0))?;
                     let area = rect(left, y, left + taken, y + CONTROL_HEIGHT);
                     let shape = Shape::Button(layout, matches!(item.kind, Kind::Button { primary: true, .. }));
-                    placed.push(Placed { area, shape, control: Some(Control::Button(does.clone())) });
+                    placed.push(Placed::new(area, shape, Some(Control::Button(does.clone()))));
                     area.bottom
                 }
                 Kind::Input(input) => {
                     let area = rect(left, y, left + width, y + CONTROL_HEIGHT);
-                    placed.push(Placed { area, shape: Shape::Input, control: Some(Control::Input(input.clone())) });
+                    placed.push(Placed::new(area, Shape::Input, Some(Control::Input(input.clone()))));
                     area.bottom
                 }
                 Kind::Canvas(Canvas { width: own, height, shapes, press, moves, key }) => {
@@ -169,8 +232,36 @@ impl Painter {
                     let control = Control::Canvas { scale, press: *press, moves: *moves, key: *key };
                     // One that does nothing with it is for moving the window.
                     let control = (press.is_some() || moves.is_some() || key.is_some()).then_some(control);
-                    placed.push(Placed { area, shape: Shape::Canvas(shapes.clone(), scale), control });
+                    placed.push(Placed::new(area, Shape::Canvas(shapes.clone(), scale), control));
                     area.bottom
+                }
+                Kind::Image { name, width: wanted, align } => {
+                    let (taken, height) = self.image_size(name, *wanted, width);
+                    let left = left + (width - taken) * match align {
+                        Align::Left => 0.0,
+                        Align::Center => 0.5,
+                        Align::Right => 1.0,
+                    };
+                    let area = rect(left, y, left + taken, y + height);
+                    placed.push(Placed::new(area, Shape::Image(name.clone()), None));
+                    area.bottom
+                }
+                Kind::Scroll { name, height, items } => {
+                    let part = placed.len();
+                    let scroll = Scroll { name: name.clone(), hidden: 0.0, offset: 0.0 };
+                    placed.push(Placed::new(rect(left, y, left + width, y), Shape::Scroll(scroll), None));
+                    let mut bottom = self.place(items, (left, y), width, placed)?;
+                    if bottom - y > *height {
+                        placed.truncate(part + 1);
+                        bottom = self.place(items, (left, y), (width - SCROLL_BAR).max(0.0), placed)?;
+                    }
+                    placed[part + 1..].iter_mut().for_each(|item| item.within = Some(part));
+                    let end = bottom.min(y + height);
+                    placed[part].area.bottom = end;
+                    if let Shape::Scroll(scroll) = &mut placed[part].shape {
+                        scroll.hidden = bottom - end;
+                    }
+                    end
                 }
             };
         }
@@ -225,6 +316,8 @@ impl Painter {
                 Kind::Button { text, .. } => self.button_width(text)?,
                 Kind::Input(_) => 120.0,
                 Kind::Canvas(canvas) => canvas.width,
+                Kind::Image { name, width, .. } => self.image_size(name, *width, f32::MAX).0,
+                Kind::Scroll { items, .. } => self.natural_width(items)? + SCROLL_BAR,
             });
         }
         Ok(widest)
@@ -278,10 +371,17 @@ impl Painter {
     /// `usage` is of the controls.
     pub fn paint(&self, target: &Target, placed: &[Placed], usage: &Use) {
         let mut index = 0;
-        for Placed { area, shape, control } in placed {
+        for Placed { area, shape, control, within } in placed {
             let this = control.as_ref().map(|_| index);
             index += this.map_or(0, |_| 1);
             let is = |other: Option<usize>| this.is_some() && this == other;
+            let clip = within.map(|part| placed[part].area);
+            if let Some(clip) = clip {
+                if area.bottom < clip.top || area.top > clip.bottom {
+                    continue;
+                }
+                unsafe { target.render.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            }
             match shape {
                 Shape::Text(layout, color) => unsafe {
                     target.brush.SetColor(color);
@@ -343,14 +443,30 @@ impl Painter {
                             Paint::Exact(color) => color,
                         };
                         let factories = (&self.factory, &self.write);
-                        let _ = drawing::paint(&target.render, &target.brush, factories, shapes, color);
+                        let _ = drawing::paint(&target.render, &target.brush, factories, shapes, &self.images, color);
                         target.render.SetTransform(&Matrix3x2::identity());
                         target.render.PopAxisAlignedClip();
                     }
                 }
+                Shape::Image(name) => {
+                    if let Some(image) = self.images.get(name) {
+                        let mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+                        unsafe { target.render.DrawBitmap(image, Some(area), 1.0, mode, None) };
+                    }
+                }
+                Shape::Scroll(Scroll { hidden, offset, .. }) if *hidden > 0.0 => {
+                    let shown = area.bottom - area.top;
+                    let length = (shown * shown / (shown + hidden)).max(16.0);
+                    let top = area.top + (shown - length) * offset / hidden;
+                    target.fill(rect(area.right - 4.0, top, area.right, top + length), 2.0, &grey(1.0, 0.3));
+                }
+                Shape::Scroll(_) => {}
             }
             if usage.shows_focus && is(usage.focus) {
                 target.outline(inset(*area, -2.0), CONTROL_RADIUS + 2.0, &TEXT);
+            }
+            if clip.is_some() {
+                unsafe { target.render.PopAxisAlignedClip() };
             }
         }
     }
