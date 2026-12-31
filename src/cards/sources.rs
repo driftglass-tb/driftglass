@@ -1,5 +1,6 @@
 //! The data that a card asks for, in its `driftglass` part.
 
+use super::script::saved::Saved;
 use super::script::{self, Need, files, shape};
 use super::value::Value;
 use crate::http;
@@ -60,7 +61,8 @@ pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String
 
 /// What a widget with a script needs.
 pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
-    let Value::Object(needs) = needs else { return Err("The widget doesn’t say what it needs.".into()) };
+    script::check(needs)?;
+    let Value::Object(needs) = needs else { return Ok(Vec::new()) };
     let read = |(name, need): &(String, Value)| {
         let (need, every) = Need::read(need).map_err(|error| format!("“{name}”: {error}"))?;
         let system = matches!(need, Need::Cpu | Need::Memory | Need::Disks).then(|| Box::new(System::new()));
@@ -70,15 +72,17 @@ pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
     if needs.len() > script::MOST_NEEDS {
         return Err("The widget needs too many things.".into());
     }
-    needs.iter().map(read).collect()
+    needs.iter().filter(|(_, need)| Need::is_fetched(need)).map(read).collect()
 }
 
 impl Source {
     /// Gets new data if it's time: right away, or later through `send` from another thread.
-    pub fn refresh(&mut self, send: impl FnOnce(Value) + Send + 'static) -> Option<Value> {
+    /// `saved` is what a widget with a script has in its settings.
+    pub fn refresh(&mut self, saved: Option<&Saved>, send: impl FnOnce(Value) + Send + 'static) -> Option<Value> {
         if self.due.is_none_or(|due| Instant::now() < due) {
             return None;
         }
+        let is_fast = self.is_fast();
         match &mut self.from {
             From::System(system) => {
                 self.due = Some(Instant::now() + self.every);
@@ -111,8 +115,18 @@ impl Source {
                     ])),
                     Need::Disks => Some(field("disks")),
                     Need::Json(..) | Need::Newest(_) => None,
+                    Need::Web(request) => match saved.ok_or(String::new()).and_then(|saved| request.filled(saved)) {
+                        Ok(request) => {
+                            self.due = None;
+                            std::thread::spawn(move || send(script::state(request.get())));
+                            return None;
+                        }
+                        Err(error) => Some(script::state(Err(error))),
+                    },
                 };
-                self.due = now.is_some().then(|| Instant::now() + self.every);
+                // Frames aren't exactly as long, and shouldn't be too early every other time.
+                let every = if is_fast { self.every / 2 } else { self.every };
+                self.due = now.is_some().then(|| Instant::now() + every);
                 if now.is_none() {
                     let need = need.clone();
                     std::thread::spawn(move || {
@@ -126,6 +140,21 @@ impl Source {
                 now
             }
         }
+    }
+
+    /// To get what depends on the settings again.
+    pub fn settings_changed(&mut self) {
+        if let From::Need(need, _) = &self.from
+            && let Ok(need) = need.try_lock()
+            && matches!(*need, Need::Web(_))
+        {
+            self.due = Some(Instant::now());
+        }
+    }
+
+    /// Of a clock for something that moves.
+    pub fn is_fast(&self) -> bool {
+        self.every < Duration::from_secs(1)
     }
 
     pub fn arrived(&mut self) {

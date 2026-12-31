@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "clock",
+  "title": "Clock",
+  "version": "1.0",
+  "size": "small",
+  "needs": {
+    "now": {
+      "type": "clock",
+      "every": 1
+    },
+    "seconds": {
+      "type": "setting.toggle",
+      "title": "Show the seconds",
+      "default": true
+    }
+  }
+}

@@ -19,7 +19,8 @@ const MEMORY: usize = 48 << 20;
 const STACK: usize = 256 << 10;
 pub const LONGEST_SCRIPT: usize = 1 << 20;
 const LONGEST_REQUEST: usize = 4 << 20;
-const LONGEST_ANSWER: usize = 256 << 10;
+/// Room for a canvas full of shapes.
+const LONGEST_ANSWER: usize = 1 << 20;
 
 /// For the first answer, which includes starting the process.
 const LONGEST_START: Duration = Duration::from_secs(5);
@@ -105,6 +106,8 @@ pub struct Worker {
     /// Since when it's been busy with a request, and how long that may take.
     busy: Arc<Mutex<Option<(Instant, Duration)>>>,
     has_answered: bool,
+    /// Until the answer is used. A click in between would be on a view from too long ago.
+    is_waiting: bool,
     /// It stopped, or said something that isn't an answer.
     is_broken: Arc<AtomicBool>,
 }
@@ -137,22 +140,23 @@ impl Worker {
                 });
             }
         });
-        Ok(Self { sandbox, requests, busy, has_answered: false, is_broken })
+        Ok(Self { sandbox, requests, busy, has_answered: false, is_waiting: false, is_broken })
     }
 
-    /// Not if it's still busy with the last one.
+    /// Not if the last one wasn't answered yet.
     pub fn ask(&mut self, request: &Value) -> bool {
-        let mut busy = self.busy.lock().unwrap();
-        if busy.is_some() {
+        if self.is_waiting {
             return false;
         }
+        let mut busy = self.busy.lock().unwrap();
         let longest = if self.has_answered { LONGEST } else { LONGEST_START };
         *busy = Some((Instant::now(), longest));
-        self.requests.send(request.json()).is_ok()
+        self.is_waiting = self.requests.send(request.json()).is_ok();
+        self.is_waiting
     }
 
     pub fn answered(&mut self) {
-        self.has_answered = true;
+        (self.has_answered, self.is_waiting) = (true, false);
     }
 
     /// Stops it if it takes too long. That's also an answer.
@@ -185,9 +189,11 @@ pub mod tests {
         Ok(answers)
     }
 
+    const EMPTY: &str = r#"{"data":{},"events":[]}"#;
+
     fn view(body: &str) -> Value {
         let script = format!("import * as d from 'driftglass'; export default d.widget({{ view: () => {body} }});");
-        answers(&script, &["{}"]).unwrap().remove(0)
+        answers(&script, &[EMPTY]).unwrap().remove(0)
     }
 
     #[test]
@@ -201,9 +207,9 @@ pub mod tests {
 
     #[test]
     fn a_view_keeps_its_state_between_requests() {
-        let script = "import { text, widget } from 'driftglass'; let n = 0;
-            export default widget({ view: ({ a }) => text(`${a} ${++n}`) });";
-        let answers = answers(script, &[r#"{"a":"x"}"#, r#"{"a":"y"}"#]).unwrap();
+        let script = "import { text, clock, widget } from 'driftglass'; let n = 0;
+            export default widget({ needs: { a: clock() }, view: ({ a }) => text(`${a} ${++n}`) });";
+        let answers = answers(script, &[r#"{"data":{"a":"x"},"events":[]}"#, r#"{"data":{"a":"y"},"events":[]}"#]).unwrap();
         let text = |answer: &Value| answer.get("view").list()[0].get("text").text().to_string();
         assert_eq!(answers.iter().map(text).collect::<Vec<_>>(), ["x 1", "y 2"]);
     }
@@ -214,9 +220,9 @@ pub mod tests {
         assert!(view("(() => { while (true) d.array.push(1) })()").get("error").text().contains("Error"));
         assert!(view("(function f() { return f() })()").get("error").text().contains("stack"));
         assert!(view("'x'.repeat(100 << 20)").get("error") != &Value::Null);
-        assert!(answers("nonsense(", &["{}"]).is_err());
-        assert!(answers("import 'fs';", &["{}"]).is_err());
-        assert!(answers("export const a = 1;", &["{}"]).is_err());
+        assert!(answers("nonsense(", &[EMPTY]).is_err());
+        assert!(answers("import 'fs';", &[EMPTY]).is_err());
+        assert!(answers("export const a = 1;", &[EMPTY]).is_err());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! From the JSON of an Adaptive Card, with data filled in, to what has to be drawn.
 
+use super::drawing;
 use super::expression::{Scope, fill};
 use super::value::Value;
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -59,6 +60,47 @@ pub enum Kind {
     Progress(f32, Color),
     /// Each from 0 to 1, the newest last.
     Graph(Vec<f32>, Color),
+    // The rest is only for widgets with a script.
+    Button { text: String, does: Action, primary: bool, wide: bool },
+    Input(Input),
+    Canvas(Canvas),
+}
+
+/// What a click does. Nothing happens without one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Calls the function with this number in the script.
+    Script(f64),
+    /// Opens what this need is for. With an address if that's not in the need itself.
+    Open(String, Option<String>),
+    /// Copies the text, if this is a need for that.
+    Copy(String, String),
+    /// In our own settings of the widget.
+    Set(String, Value),
+    Done,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Input {
+    /// To tell it from others, so that what's typed stays when there's a new view.
+    pub name: String,
+    pub value: String,
+    pub hint: String,
+    pub is_secret: bool,
+    /// The functions in the script for when it changes, and for Enter.
+    pub change: Option<f64>,
+    pub enter: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Canvas {
+    /// Of what the script draws on. It's shown as wide as there's room for.
+    pub width: f32,
+    pub height: f32,
+    pub shapes: Vec<drawing::Shape>,
+    pub press: Option<f64>,
+    pub moves: Option<f64>,
+    pub key: Option<f64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -75,7 +117,21 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
     }
     let scope = Scope { root, data: root, index: 0 };
     let body = Value::object([("body", expand(card.get("body"), scope, &mut 0)?)]);
-    elements(&body, "body")
+    let elements = elements(&body, "body")?;
+    // There's nothing that they could do.
+    if has_controls(&elements) {
+        return Err("Only widgets with a script can have buttons, inputs and canvases.".into());
+    }
+    Ok(elements)
+}
+
+fn has_controls(elements: &[Element]) -> bool {
+    elements.iter().any(|element| match &element.kind {
+        Kind::Button { .. } | Kind::Input(_) | Kind::Canvas(_) => true,
+        Kind::Container { items, .. } => has_controls(items),
+        Kind::Columns(columns) => columns.iter().any(|(_, items)| has_controls(items)),
+        _ => false,
+    })
 }
 
 /// What the script of a widget wants to show. Nothing is filled in, other than dates.
@@ -84,7 +140,7 @@ pub fn from_view(view: &Value) -> Result<Vec<Element>, String> {
         match value {
             Value::List(items) => items.len() + items.iter().map(count).sum::<usize>(),
             Value::Object(fields) => {
-                fields.iter().filter(|(name, _)| name != "values").map(|(_, value)| count(value)).sum()
+                fields.iter().filter(|(name, _)| name != "values" && name != "shapes").map(|(_, value)| count(value)).sum()
             }
             _ => 0,
         }
@@ -168,6 +224,7 @@ fn element(item: &Value) -> Result<Element, String> {
         "attention" => Color::Attention,
         _ => Color::Default,
     };
+    let number = |name: &str| item.get(name).number();
     let kind = match item.get("type").text() {
         "TextBlock" => Kind::Text(Text {
             text: with_dates(&item.get("text").show()),
@@ -181,11 +238,7 @@ fn element(item: &Value) -> Result<Element, String> {
             bold: item.get("weight").text().eq_ignore_ascii_case("bolder"),
             subtle: item.get("isSubtle").is_true(),
             color,
-            align: match item.get("horizontalAlignment").text().to_ascii_lowercase().as_str() {
-                "center" => Align::Center,
-                "right" => Align::Right,
-                _ => Align::Left,
-            },
+            align: align(item.get("horizontalAlignment")),
             wrap: item.get("wrap").is_true(),
         }),
         "Container" => Kind::Container {
@@ -204,6 +257,37 @@ fn element(item: &Value) -> Result<Element, String> {
             let values = item.get("values").list().iter().filter_map(Value::number);
             Kind::Graph(values.map(part).collect(), color)
         }
+        "Driftglass.Button" => {
+            let text = |name: &str| item.get(name).text().to_string();
+            let does = match (item.get("open"), item.get("copy"), number("does")) {
+                (Value::Text(need), ..) => {
+                    let address = item.get("address");
+                    Action::Open(need.clone(), (*address != Value::Null).then(|| address.text().to_string()))
+                }
+                (_, Value::Text(need), _) => Action::Copy(need.clone(), text("content")),
+                (.., Some(function)) => Action::Script(function),
+                _ => return Err("A button doesn’t do anything.".into()),
+            };
+            let (primary, wide) = (item.get("primary").is_true(), item.get("wide").is_true());
+            Kind::Button { text: text("text"), does, primary, wide }
+        }
+        "Driftglass.Input" => {
+            let text = |name: &str| item.get(name).show();
+            if text("name").is_empty() {
+                return Err("An input needs a name.".into());
+            }
+            let (name, value, hint) = (text("name"), text("value"), text("hint"));
+            Kind::Input(Input { name, value, hint, is_secret: false, change: number("change"), enter: number("enter") })
+        }
+        "Driftglass.Canvas" => {
+            let side = |name: &str| number(name).filter(|side| (1.0..=4000.0).contains(side)).map(|side| side as f32);
+            let (Some(width), Some(height)) = (side("width"), side("height")) else {
+                return Err("A canvas needs a width and a height.".into());
+            };
+            let shapes = drawing::read(item.get("shapes"))?;
+            let (press, moves, key) = (number("press"), number("move"), number("key"));
+            Kind::Canvas(Canvas { width, height, shapes, press, moves, key })
+        }
         other => return Err(format!("“{other}” isn’t supported in cards.")),
     };
     let spacing = match item.get("spacing").text().to_ascii_lowercase().as_str() {
@@ -214,6 +298,14 @@ fn element(item: &Value) -> Result<Element, String> {
         _ => 8.0,
     };
     Ok(Element { spacing, kind })
+}
+
+pub fn align(value: &Value) -> Align {
+    match value.text().to_ascii_lowercase().as_str() {
+        "center" => Align::Center,
+        "right" => Align::Right,
+        _ => Align::Left,
+    }
 }
 
 fn part(value: f64) -> f32 {
@@ -323,6 +415,7 @@ mod tests {
                 Kind::Container { items, .. } => texts(items),
                 Kind::Columns(columns) => columns.iter().flat_map(|(_, items)| texts(items)).collect(),
                 Kind::Progress(part, _) => vec![format!("[{part}]")],
+                Kind::Button { .. } | Kind::Input(_) | Kind::Canvas(_) => unreachable!(),
                 Kind::Graph(values, _) => vec![format!("{values:?}")],
             })
             .collect()

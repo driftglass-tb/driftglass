@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "snake",
+  "title": "Snake",
+  "version": "1.0",
+  "size": "wide",
+  "needs": {
+    "now": {
+      "type": "clock",
+      "every": 0.016666666666666666
+    },
+    "best": {
+      "type": "storage",
+      "shape": "number",
+      "default": 0
+    }
+  }
+}

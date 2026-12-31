@@ -4,11 +4,11 @@
 //! Finding files and loading icons happens on two more.
 
 mod above;
-mod act;
+pub mod act;
 mod calc;
 pub mod catalog;
 pub mod extensions;
-mod field;
+pub mod field;
 mod hook;
 mod memory;
 mod search;

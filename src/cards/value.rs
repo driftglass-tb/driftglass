@@ -1,9 +1,6 @@
 //! JSON, as data that cards can work with.
 
 use crate::panel::quote;
-use windows::Data::Json::{IJsonValue, JsonArray, JsonObject, JsonValue, JsonValueType};
-use windows::Win32::Foundation::E_FAIL;
-use windows::core::{HSTRING, Interface, Result};
 
 const DEEPEST: usize = 64;
 
@@ -20,33 +17,13 @@ pub enum Value {
 
 impl Value {
     /// Not if it's nested so deeply that going through it could take too much memory.
+    /// Fields stay in their order, which Windows' own reader doesn't do.
     pub fn parse(json: &str) -> Option<Self> {
         // Some editors put a mark at the start of the file.
-        let json = HSTRING::from(json.trim_start_matches('\u{FEFF}'));
-        JsonValue::Parse(&json).and_then(|value| Self::read(&value.cast()?, 0)).ok()
-    }
-
-    fn read(value: &IJsonValue, depth: usize) -> Result<Self> {
-        if depth > DEEPEST {
-            return Err(E_FAIL.into());
-        }
-        Ok(match value.ValueType()? {
-            JsonValueType::Boolean => Self::Bool(value.GetBoolean()?),
-            JsonValueType::Number => Self::Number(value.GetNumber()?),
-            JsonValueType::String => Self::Text(value.GetString()?.to_string()),
-            JsonValueType::Array => {
-                let list: JsonArray = value.GetArray()?;
-                Self::List(list.into_iter().map(|item| Self::read(&item, depth + 1)).collect::<Result<_>>()?)
-            }
-            JsonValueType::Object => {
-                let object: JsonObject = value.GetObject()?;
-                let read = |pair: windows_collections::IKeyValuePair<HSTRING, IJsonValue>| {
-                    Ok((pair.Key()?.to_string(), Self::read(&pair.Value()?, depth + 1)?))
-                };
-                Self::Object(object.into_iter().map(read).collect::<Result<_>>()?)
-            }
-            _ => Self::Null,
-        })
+        let mut reader = Reader { rest: json.trim_start_matches('\u{FEFF}') };
+        let value = reader.value(0)?;
+        reader.skip_space();
+        reader.rest.is_empty().then_some(value)
     }
 
     pub fn object<const N: usize>(fields: [(&str, Value); N]) -> Self {
@@ -119,6 +96,130 @@ impl Value {
     }
 }
 
+struct Reader<'a> {
+    rest: &'a str,
+}
+
+impl Reader<'_> {
+    fn skip_space(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\n', '\r', '\t']);
+    }
+
+    /// Whether `text` was next.
+    fn takes(&mut self, text: &str) -> bool {
+        self.skip_space();
+        let rest = self.rest.strip_prefix(text);
+        self.rest = rest.unwrap_or(self.rest);
+        rest.is_some()
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Value> {
+        if depth > DEEPEST {
+            return None;
+        }
+        self.skip_space();
+        Some(match self.rest.bytes().next()? {
+            b'"' => Value::Text(self.text()?),
+            b'[' => {
+                self.takes("[");
+                let mut items = Vec::new();
+                while !self.takes("]") {
+                    if !items.is_empty() && !self.takes(",") {
+                        return None;
+                    }
+                    items.push(self.value(depth + 1)?);
+                }
+                Value::List(items)
+            }
+            b'{' => {
+                self.takes("{");
+                let mut fields = Vec::new();
+                while !self.takes("}") {
+                    if !fields.is_empty() && !self.takes(",") {
+                        return None;
+                    }
+                    self.skip_space();
+                    let name = self.text()?;
+                    if !self.takes(":") {
+                        return None;
+                    }
+                    fields.push((name, self.value(depth + 1)?));
+                }
+                Value::Object(fields)
+            }
+            b't' => self.takes("true").then_some(Value::Bool(true))?,
+            b'f' => self.takes("false").then_some(Value::Bool(false))?,
+            b'n' => self.takes("null").then_some(Value::Null)?,
+            _ => self.number()?,
+        })
+    }
+
+    fn number(&mut self) -> Option<Value> {
+        let is_part = |c: char| c.is_ascii_digit() || "+-.eE".contains(c);
+        let length = self.rest.find(|c| !is_part(c)).unwrap_or(self.rest.len());
+        let (number, rest) = self.rest.split_at(length);
+        let digits = number.strip_prefix('-').unwrap_or(number);
+        // Rust also reads these, but they aren't JSON.
+        let is_odd = !digits.starts_with(|c: char| c.is_ascii_digit())
+            || (digits.starts_with('0') && digits[1..].starts_with(|c: char| c.is_ascii_digit()))
+            || number.ends_with('.')
+            || number.contains(".e")
+            || number.contains(".E");
+        self.rest = rest;
+        let number: f64 = number.parse().ok()?;
+        (!is_odd && number.is_finite()).then_some(Value::Number(number))
+    }
+
+    fn text(&mut self) -> Option<String> {
+        self.rest = self.rest.strip_prefix('"')?;
+        let mut text = String::new();
+        loop {
+            let end = self.rest.find(|c: char| c == '"' || c == '\\' || c < ' ')?;
+            text += &self.rest[..end];
+            let mut after = self.rest[end..].chars();
+            match after.next()? {
+                '"' => {
+                    self.rest = after.as_str();
+                    return Some(text);
+                }
+                '\\' => {}
+                _ => return None,
+            }
+            let escaped = after.next()?;
+            self.rest = after.as_str();
+            text.push(match escaped {
+                '"' | '\\' | '/' => escaped,
+                'b' => '\u{8}',
+                'f' => '\u{C}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'u' => {
+                    let first = self.unit()?;
+                    let mut units = vec![first];
+                    // Two of them can be one character.
+                    if (0xD800..0xDC00).contains(&first) && self.rest.starts_with("\\u") {
+                        let before = self.rest;
+                        self.rest = &self.rest[2..];
+                        match self.unit()? {
+                            second @ 0xDC00..0xE000 => units.push(second),
+                            _ => self.rest = before,
+                        }
+                    }
+                    char::decode_utf16(units).next()?.unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+                _ => return None,
+            });
+        }
+    }
+
+    fn unit(&mut self) -> Option<u16> {
+        let digits = self.rest.get(..4).filter(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
+        self.rest = &self.rest[4..];
+        u16::from_str_radix(digits, 16).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +237,21 @@ mod tests {
         assert!(nested(DEEPEST).is_some());
         assert_eq!(nested(DEEPEST + 2), None);
         assert_eq!(nested(100_000), None);
+    }
+
+    #[test]
+    fn reads_and_writes_json() {
+        let same = r#"{"b":[1,-2.5,1000,true,false,null,[],{}],"a":"é\"\\\n","":""}"#;
+        assert_eq!(Value::parse(same).unwrap().json(), same);
+        let text = |json: &str| Value::parse(json).map(|value| value.text().to_string());
+        assert_eq!(text(r#" "\u00e9\ud83d\ude00\/\t" "#).as_deref(), Some("é😀/\t"));
+        assert_eq!(text(r#""\ud83dx""#).as_deref(), Some("\u{FFFD}x"));
+        assert_eq!(text(r#""\ud83d\u0041""#).as_deref(), Some("\u{FFFD}A"));
+        for wrong in [
+            "", "[1,]", "[,1]", "[1 2]", r#"{"a"}"#, r#"{"a":1,}"#, "{a:1}", "01", "-", "+1", ".5", "1.", "1.e5", "1e999",
+            "NaN", "tru", "[1]]", "'a'", r#""\x""#, r#""\u12""#, r#""\u+123""#, "\"\n\"", "\"a",
+        ] {
+            assert_eq!(Value::parse(wrong), None, "{wrong}");
+        }
     }
 }

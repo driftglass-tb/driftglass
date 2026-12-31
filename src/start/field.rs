@@ -15,9 +15,12 @@ impl Field {
         self.caret = 0;
     }
     pub fn insert(&mut self, text: &str) {
+        self.insert_within(text, LONGEST);
+    }
+    pub fn insert_within(&mut self, text: &str, longest: usize) {
         // Pasted text can have more lines.
         let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        if self.text.len() + text.len() <= LONGEST {
+        if self.text.len() + text.len() <= longest {
             self.text.insert_str(self.caret, &text);
             self.caret += text.len();
         }
