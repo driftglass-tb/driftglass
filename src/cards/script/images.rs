@@ -190,29 +190,42 @@ fn gif(bytes: &[u8], allow: Allow) -> Option<Raw> {
     Some((width as u32, height as u32, pixels))
 }
 
-/// Whether every image in the parts of a WebP file is within its size. The decoder only looks at
-/// that after it used memory for them.
-fn frames_fit(mut parts: &[u8], width: u32, height: u32) -> bool {
-    while let Some((head, rest)) = parts.split_first_chunk::<8>() {
+/// The parts of a WebP file, by their name.
+fn parts(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let (head, after) = rest.split_first_chunk::<8>()?;
+        let name = &rest[..4];
         let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        let inside = &rest[..length.min(rest.len())];
-        let at = |index: usize| inside.get(index).copied().unwrap_or(0) as u32;
-        let fits = match &head[..4] {
-            b"VP8 " => (at(6) | at(7) << 8) & 0x3fff <= width && (at(8) | at(9) << 8) & 0x3fff <= height,
-            b"VP8L" => {
-                let both = at(1) | at(2) << 8 | at(3) << 16 | at(4) << 24;
-                (both & 0x3fff) < width && (both >> 14 & 0x3fff) < height
-            }
-            // One of something that moves, which has parts of its own.
-            b"ANMF" => frames_fit(inside.get(16..).unwrap_or_default(), width, height),
-            _ => true,
-        };
-        if !fits {
-            return false;
+        rest = after.get(length.saturating_add(length % 2)..).unwrap_or_default();
+        Some((name, &after[..length.min(after.len())]))
+    })
+}
+
+/// Whether every image in the parts of a WebP file has the size that it should have. The
+/// decoder only looks at that after it used memory for them.
+fn frames_fit(file: &[u8], width: u32, height: u32) -> bool {
+    let number = |part: &[u8], at: usize| part.get(at..at + 3).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], 0]));
+    let is_size = |(name, part): (&[u8], &[u8]), width: u32, height: u32| match name {
+        b"VP8 " => (number(part, 6) & 0x3fff, number(part, 8) & 0x3fff) == (width, height) && part.len() > 10,
+        b"VP8L" => (number(part, 1) & 0x3fff, (number(part, 2) >> 6) & 0x3fff) == (width - 1, height - 1) && part.len() > 5,
+        _ => false,
+    };
+    parts(file).all(|(name, part)| match name {
+        b"VP8 " | b"VP8L" => is_size((name, part), width, height),
+        // One of something that moves. It has a size of its own, and then its parts.
+        b"ANMF" => {
+            let (wide, high) = (number(part, 6) + 1, number(part, 9) + 1);
+            let mut inside = parts(part.get(16..).unwrap_or_default());
+            let is_right = match inside.next() {
+                // How clear it is comes before the only kind that doesn't have that itself.
+                Some((b"ALPH", _)) => inside.next().is_some_and(|image| image.0 == b"VP8 " && is_size(image, wide, high)),
+                Some(image) => is_size(image, wide, high),
+                None => false,
+            };
+            is_right && wide <= width && high <= height
         }
-        parts = rest.get(length.saturating_add(length % 2)..).unwrap_or_default();
-    }
-    true
+        _ => true,
+    })
 }
 
 fn webp(bytes: &[u8], allow: Allow) -> Option<Raw> {
@@ -253,6 +266,7 @@ mod tests {
     }
 
     const EXTENDED: &str = "UklGRnwAAABXRUJQVlA4WAoAAAAQAAAADwAABwAAQUxQSBIAAAABD3CF/4iIIBBIQt9+hYj+pwtWUDggRAAAAFACAJ0BKhAACAAAwBIloAJ0ugH4AAN3lL0EsAD++9nJ+R/cdfVkz5N/ly9P/2d36d36d3+Bj/9vh/t8P9vh/+3ZAAAA";
+    const MOVING_CLEAR: &str = "UklGRgABAABXRUJQVlA4WAoAAAASAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GdgAAAAAAAAAAAA8AAAcAAGQAAAJBTFBIDwAAAAEP8AT7iAjxv/+I/sf/HwBWUDggRgAAAFABAJ0BKhAACAACgEIloAAEdAAA/u5XG08B9UGHr77bxkmLl/H3+/+Bv8ff7/4J//1t+OfzXU3//6gz//SbP/6TZ82gAABBTk1GVgAAAAAAAAAAAA8AAAcAAGQAAAJBTFBICgAAAAEHUOSICERE/wNWUDggLAAAADABAJ0BKhAACAACgEIloAADcAD+9uYH//3sF//uwX/+7Bf7Mf/XrS3NuIAA";
     const MOVING: &str = "UklGRtYAAABXRUJQVlA4WAoAAAACAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GUgAAAAAAAAAAAA8AAAcAAGQAAAJWUDggOgAAALABAJ0BKhAACAAAwBIloAADXxQWlwAA/vtlGn//7Wh//s7v/+nd/kq///t8P//toH//toH/27IAAABBTk1GUAAAAAAAAAAAAA8AAAcAAGQAAABWUDggOAAAAJQBAJ0BKhAACAAAABIloAADXxDkIAD+/8JX9C///60c//9XRf/9XRf+tHP//lK/+v3/X7qcAAAA";
 
     /// Each is 16 by 8 and red, other than the grey one.
@@ -288,6 +302,15 @@ mod tests {
             assert!(!frames_fit(&lies[12..], 16, 8));
             assert!(decode("a", &lies, &mut MOST_PIXELS.clone()).is_none());
         }
+        // Something else after how clear it is, which would be read as an image.
+        let mut odd = bytes(MOVING_CLEAR).unwrap();
+        assert!(decode("a", &odd, &mut MOST_PIXELS.clone()).is_some());
+        let at = odd.windows(4).position(|part| part == b"VP8 ").unwrap();
+        odd[at..at + 4].copy_from_slice(b"JUNK");
+        assert!(!frames_fit(&odd[12..], 16, 8));
+        // Many of them in each other.
+        let nested: Vec<u8> = std::iter::repeat_n([&b"ANMF"[..], &[0xff, 0xff, 0xff, 0], &[0; 16]].concat(), 40_000).flatten().collect();
+        assert!(!frames_fit(&nested, 16, 8));
         let clear = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAEAcQ/Y8CBiKi/wEA";
         assert_eq!(decode("a", &bytes(clear).unwrap(), &mut MOST_PIXELS.clone()).unwrap().pixels[..4], [0, 0, 128, 128]);
         assert!(decode("a", b"<svg/>", &mut MOST_PIXELS.clone()).is_none());
