@@ -297,6 +297,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `--watchdog` | Brings the Windows taskbar back if the main one stops unexpectedly |
 | `--panel` | Quick settings, notifications, widgets or the settings window, in WebView2. Ends when that closes |
 | `--timer` | A floating timer |
+| `--card` | A native card, for trying out what may replace the web widgets |
 
 | Code | What's in it |
 |---|---|
@@ -304,6 +305,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/glass.rs`, `surface.rs`, `canvas.rs` | Frosted glass, windows with transparency, and Direct2D |
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
+| `src/cards/` | Native widgets, as [Adaptive Cards](docs/cards.md) |
 | `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
 | `src/preview.rs`, `peek.rs` | Live window previews |
 | `src/status.rs` | Badges on apps, and windows that want attention |

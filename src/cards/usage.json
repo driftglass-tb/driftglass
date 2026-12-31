@@ -1,0 +1,86 @@
+{
+  "type": "AdaptiveCard",
+  "version": "1.6",
+  "driftglass": {
+    "size": "wide",
+    "sources": { "usage": { "type": "http", "url": "http://127.0.0.1:48733/v1/usage", "every": 30 } }
+  },
+  "body": [
+    { "type": "TextBlock", "text": "AI usage limits", "weight": "bolder" },
+    { "$when": "${!usage}", "type": "TextBlock", "text": "Loading…", "isSubtle": true },
+    {
+      "$when": "${usage.error}",
+      "type": "TextBlock",
+      "text": "The usage reader isn’t running. The Claude & Codex usage extension starts it.",
+      "wrap": true,
+      "isSubtle": true
+    },
+    {
+      "$when": "${usage.updatedAt}",
+      "type": "TextBlock",
+      "text": "Updated {{TIME(${usage.updatedAt})}}",
+      "size": "small",
+      "isSubtle": true,
+      "spacing": "none"
+    },
+    {
+      "$when": "${$root.usage.updatedAt}",
+      "$data": [
+        { "name": "Claude Code", "limits": "${usage.claude}" },
+        { "name": "Codex", "limits": "${usage.codex}" }
+      ],
+      "type": "Container",
+      "style": "emphasis",
+      "items": [
+        { "type": "TextBlock", "text": "${name}", "weight": "bolder" },
+        {
+          "$when": "${!limits.short && !limits.long}",
+          "type": "TextBlock",
+          "text": "${if(limits.status == 'not-configured', 'Set up the Claude Code status line to see this.', 'No usage found yet.')}",
+          "wrap": true,
+          "isSubtle": true,
+          "spacing": "small"
+        },
+        {
+          "$data": [
+            { "name": "5-hour limit", "window": "${limits.short}" },
+            { "name": "Weekly limit", "window": "${limits.long}" }
+          ],
+          "$when": "${window}",
+          "type": "Container",
+          "items": [
+            {
+              "type": "ColumnSet",
+              "columns": [
+                { "type": "Column", "width": "stretch", "items": [{ "type": "TextBlock", "text": "${name}", "isSubtle": true }] },
+                { "type": "Column", "width": "auto", "items": [{ "type": "TextBlock", "text": "${round(100 - window.usedPercent)}% left" }] }
+              ]
+            },
+            {
+              "type": "ProgressBar",
+              "value": "${window.usedPercent}",
+              "color": "${if(window.usedPercent >= 90, 'attention', 'accent')}",
+              "spacing": "small"
+            },
+            {
+              "$when": "${window.resetsAt}",
+              "type": "TextBlock",
+              "text": "Resets {{DATE(${window.resetsAt}, SHORT)}}, {{TIME(${window.resetsAt})}}",
+              "size": "small",
+              "isSubtle": true,
+              "spacing": "small"
+            }
+          ]
+        },
+        {
+          "$when": "${limits.status == 'stale'}",
+          "type": "TextBlock",
+          "text": "These numbers are more than two hours old.",
+          "size": "small",
+          "isSubtle": true,
+          "wrap": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "type": "AdaptiveCard",
+  "version": "1.6",
+  "driftglass": {
+    "size": "wide",
+    "sources": { "system": { "type": "system", "every": 1 } }
+  },
+  "body": [
+    { "type": "TextBlock", "text": "System", "weight": "bolder" },
+    {
+      "type": "ColumnSet",
+      "columns": [
+        {
+          "$data": [
+            { "name": "CPU", "part": "${system.cpu}", "history": "${system.cpuHistory}" },
+            { "name": "Memory", "part": "${system.memory}", "history": "${system.memoryHistory}" }
+          ],
+          "type": "Column",
+          "width": "stretch",
+          "items": [
+            {
+              "type": "ColumnSet",
+              "columns": [
+                { "type": "Column", "width": "stretch", "items": [{ "type": "TextBlock", "text": "${name}", "isSubtle": true }] },
+                { "type": "Column", "width": "auto", "items": [{ "type": "TextBlock", "text": "${round(part * 100)}%" }] }
+              ]
+            },
+            { "type": "Driftglass.Graph", "values": "${history}", "color": "accent", "spacing": "small" }
+          ]
+        }
+      ]
+    },
+    {
+      "$data": "${system.disks}",
+      "type": "Container",
+      "items": [
+        {
+          "type": "ColumnSet",
+          "columns": [
+            { "type": "Column", "width": "stretch", "items": [{ "type": "TextBlock", "text": "${name}", "isSubtle": true }] },
+            {
+              "type": "Column",
+              "width": "auto",
+              "items": [
+                {
+                  "type": "TextBlock",
+                  "text": "${if(free >= 1099511627776, round(free / 1099511627776, 1) + ' TB', round(free / 1073741824) + ' GB')} free"
+                }
+              ]
+            }
+          ]
+        },
+        { "type": "ProgressBar", "value": "${used}", "max": "${total}", "color": "accent", "spacing": "small" }
+      ]
+    }
+  ]
+}

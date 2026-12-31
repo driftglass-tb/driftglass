@@ -6,6 +6,7 @@ mod app_windows;
 mod autostart;
 mod bar;
 mod canvas;
+mod cards;
 mod dock;
 mod glass;
 mod http;
@@ -69,6 +70,12 @@ fn main() {
         // A timer window, opened by the panel.
         ["--timer", id, ref plan @ ..] => {
             if let Err(error) = timer::run(id, plan) {
+                show_error(&error.to_string());
+            }
+        }
+        // A card in a window of its own.
+        ["--card", card] => {
+            if let Err(error) = cards::run(card) {
                 show_error(&error.to_string());
             }
         }

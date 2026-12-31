@@ -1,0 +1,327 @@
+//! From the JSON of an Adaptive Card, with data filled in, to what has to be drawn.
+
+use super::expression::{Scope, fill};
+use super::value::Value;
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::Globalization::*;
+use windows::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+};
+use windows::core::{PCWSTR, w};
+
+/// So that a lot of data can't make a card that takes forever to draw.
+const MOST_ITEMS: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Color {
+    Default,
+    Accent,
+    Good,
+    Warning,
+    Attention,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Width {
+    /// As wide as what's in it.
+    Auto,
+    /// A share of what's left.
+    Share(f32),
+    /// In DIPs.
+    Fixed(f32),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Text {
+    pub text: String,
+    /// In DIPs.
+    pub size: f32,
+    pub bold: bool,
+    pub subtle: bool,
+    pub color: Color,
+    pub align: Align,
+    pub wrap: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Kind {
+    Text(Text),
+    Container { items: Vec<Element>, emphasis: bool },
+    Columns(Vec<(Width, Vec<Element>)>),
+    /// From 0 to 1.
+    Progress(f32, Color),
+    /// Each from 0 to 1, the newest last.
+    Graph(Vec<f32>, Color),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Element {
+    /// Above it, in DIPs.
+    pub spacing: f32,
+    pub kind: Kind,
+}
+
+/// What a card shows with this data.
+pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
+    if card.get("type").text() != "AdaptiveCard" {
+        return Err("This isn’t an Adaptive Card.".into());
+    }
+    let scope = Scope { root, data: root, index: 0 };
+    let body = expand(card.get("body"), scope, &mut 0)?;
+    elements(&body)
+}
+
+/// Fills in the data, repeats what has `$data` with a list, and leaves out what has a
+/// `$when` that isn't true.
+fn expand(value: &Value, scope: Scope, count: &mut usize) -> Result<Value, String> {
+    Ok(match value {
+        Value::Text(text) => fill(text, scope)?,
+        Value::Object(fields) => {
+            let fields = fields.iter().filter(|(name, _)| name != "$data" && name != "$when");
+            let filled = fields.map(|(name, value)| Ok((name.clone(), expand(value, scope, count)?)));
+            Value::Object(filled.collect::<Result<_, String>>()?)
+        }
+        Value::List(items) => {
+            let mut all = Vec::new();
+            for item in items {
+                let data = match item.get("$data") {
+                    Value::Null => scope.data.clone(),
+                    data => match expand(data, scope, count)? {
+                        Value::Null => continue,
+                        data => data,
+                    },
+                };
+                let is_repeated = *item.get("$data") != Value::Null && matches!(data, Value::List(_));
+                let each = if is_repeated { data.list() } else { std::slice::from_ref(&data) };
+                for (index, data) in each.iter().enumerate() {
+                    let index = if is_repeated { index } else { scope.index };
+                    let scope = Scope { data, index, ..scope };
+                    let when = item.get("$when");
+                    if *when != Value::Null && !expand(when, scope, count)?.is_true() {
+                        continue;
+                    }
+                    *count += 1;
+                    if *count > MOST_ITEMS {
+                        return Err("This card has too much in it.".into());
+                    }
+                    all.push(expand(item, scope, count)?);
+                }
+            }
+            Value::List(all)
+        }
+        other => other.clone(),
+    })
+}
+
+fn elements(items: &Value) -> Result<Vec<Element>, String> {
+    items.list().iter().map(element).collect()
+}
+
+fn element(item: &Value) -> Result<Element, String> {
+    let color = match item.get("color").text().to_ascii_lowercase().as_str() {
+        "accent" => Color::Accent,
+        "good" => Color::Good,
+        "warning" => Color::Warning,
+        "attention" => Color::Attention,
+        _ => Color::Default,
+    };
+    let kind = match item.get("type").text() {
+        "TextBlock" => Kind::Text(Text {
+            text: with_dates(&item.get("text").show()),
+            size: match item.get("size").text().to_ascii_lowercase().as_str() {
+                "small" => 11.5,
+                "medium" => 15.0,
+                "large" => 20.0,
+                "extralarge" => 28.0,
+                _ => 13.0,
+            },
+            bold: item.get("weight").text().eq_ignore_ascii_case("bolder"),
+            subtle: item.get("isSubtle").is_true(),
+            color,
+            align: match item.get("horizontalAlignment").text().to_ascii_lowercase().as_str() {
+                "center" => Align::Center,
+                "right" => Align::Right,
+                _ => Align::Left,
+            },
+            wrap: item.get("wrap").is_true(),
+        }),
+        "Container" => Kind::Container {
+            items: elements(item.get("items"))?,
+            emphasis: item.get("style").text().eq_ignore_ascii_case("emphasis"),
+        },
+        "ColumnSet" => {
+            let column = |column: &Value| Ok((width(column.get("width")), elements(column.get("items"))?));
+            Kind::Columns(item.get("columns").list().iter().map(column).collect::<Result<_, String>>()?)
+        }
+        "ProgressBar" => {
+            let most = item.get("max").number().unwrap_or(100.0);
+            Kind::Progress(part(item.get("value").number().unwrap_or(0.0) / most), color)
+        }
+        "Driftglass.Graph" => {
+            let values = item.get("values").list().iter().filter_map(Value::number);
+            Kind::Graph(values.map(part).collect(), color)
+        }
+        other => return Err(format!("“{other}” isn’t supported in cards.")),
+    };
+    let spacing = match item.get("spacing").text().to_ascii_lowercase().as_str() {
+        "none" => 0.0,
+        "small" => 4.0,
+        "medium" => 14.0,
+        "large" => 20.0,
+        _ => 8.0,
+    };
+    Ok(Element { spacing, kind })
+}
+
+fn part(value: f64) -> f32 {
+    if value.is_finite() { value.clamp(0.0, 1.0) as f32 } else { 0.0 }
+}
+
+fn width(width: &Value) -> Width {
+    let positive = |number: f64| if number > 0.0 { number as f32 } else { 1.0 };
+    match width {
+        Value::Number(share) => Width::Share(positive(*share)),
+        Value::Text(text) if text == "auto" => Width::Auto,
+        Value::Text(text) => match text.strip_suffix("px").and_then(|number| number.parse().ok()) {
+            Some(number) => Width::Fixed(positive(number)),
+            None => Width::Share(text.parse().map_or(1.0, positive)),
+        },
+        _ => Width::Share(1.0),
+    }
+}
+
+/// Fills in Adaptive Cards' `{{DATE(...)}}` and `{{TIME(...)}}`, in the user's own
+/// time zone and format.
+fn with_dates(text: &str) -> String {
+    let mut filled = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(length) = rest[start..].find(")}}") else { break };
+        let inside = &rest[start + 2..start + length];
+        let end = start + length + 3;
+        filled += &rest[..start];
+        filled += &date(inside).unwrap_or(rest[start..end].to_string());
+        rest = &rest[end..];
+    }
+    filled + rest
+}
+
+/// For example of `DATE(2026-12-31T10:00:00Z, SHORT`.
+fn date(text: &str) -> Option<String> {
+    let (function, given) = text.split_once('(')?;
+    let (time, style) = given.split_once(',').unwrap_or((given, ""));
+    let time = local_time(time.trim())?;
+    let mut buffer = [0u16; 128];
+    let none = PCWSTR::null();
+    let length = unsafe {
+        match (function.trim(), style.trim()) {
+            ("TIME", _) => GetTimeFormatEx(none, TIME_NOSECONDS, Some(&time), None, Some(&mut buffer)),
+            ("DATE", "SHORT") => {
+                let format = w!("ddd d MMM");
+                GetDateFormatEx(none, ENUM_DATE_FORMATS_FLAGS(0), Some(&time), format, Some(&mut buffer), None)
+            }
+            ("DATE", "LONG") => {
+                GetDateFormatEx(none, DATE_LONGDATE, Some(&time), None, Some(&mut buffer), None)
+            }
+            ("DATE", _) => {
+                GetDateFormatEx(none, DATE_SHORTDATE, Some(&time), None, Some(&mut buffer), None)
+            }
+            _ => return None,
+        }
+    };
+    (length > 1).then(|| String::from_utf16_lossy(&buffer[..length as usize - 1]))
+}
+
+/// Reads `2026-12-31T10:00:00Z`, or with an offset such as `+01:00` instead of the `Z`.
+fn local_time(text: &str) -> Option<SYSTEMTIME> {
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<u16>().ok();
+    let time = SYSTEMTIME {
+        wYear: number(0, 4)?,
+        wMonth: number(5, 7)?,
+        wDay: number(8, 10)?,
+        wHour: number(11, 13)?,
+        wMinute: number(14, 16)?,
+        wSecond: number(17, 19)?,
+        ..Default::default()
+    };
+    // Parts of a second can come first.
+    let zone = text.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let minutes = match zone.as_bytes().first()? {
+        b'Z' => 0,
+        sign @ (b'+' | b'-') => {
+            let (hours, minutes) = zone[1..].split_once(':')?;
+            let minutes = hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?;
+            if *sign == b'+' { minutes } else { -minutes }
+        }
+        _ => return None,
+    };
+    unsafe {
+        let mut file_time = FILETIME::default();
+        SystemTimeToFileTime(&time, &mut file_time).ok()?;
+        let ticks = (file_time.dwHighDateTime as i64) << 32 | file_time.dwLowDateTime as i64;
+        let ticks = ticks.checked_sub(minutes.checked_mul(60 * 10_000_000)?)?;
+        let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let (mut utc, mut local) = Default::default();
+        FileTimeToSystemTime(&file_time, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        Some(local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(items: &[Element]) -> Vec<String> {
+        items
+            .iter()
+            .flat_map(|item| match &item.kind {
+                Kind::Text(text) => vec![text.text.clone()],
+                Kind::Container { items, .. } => texts(items),
+                Kind::Columns(columns) => columns.iter().flat_map(|(_, items)| texts(items)).collect(),
+                Kind::Progress(part, _) => vec![format!("[{part}]")],
+                Kind::Graph(values, _) => vec![format!("{values:?}")],
+            })
+            .collect()
+    }
+    fn body(body: &str, data: &str) -> Result<Vec<Element>, String> {
+        let card = Value::parse(&format!(r#"{{"type":"AdaptiveCard","body":{body}}}"#)).unwrap();
+        build(&card, &Value::parse(data).unwrap())
+    }
+
+    #[test]
+    fn repeats_and_leaves_out() {
+        let card = r#"[{"type":"Container","$data":"${disks}","$when":"${free > 1}","items":[
+            {"type":"TextBlock","text":"${$index} ${name} of ${$root.pc}"},
+            {"type":"ProgressBar","value":"${free}","max":8}]},
+            {"type":"TextBlock","$when":"${error}","text":"Failed"},
+            {"type":"TextBlock","$data":"${missing}","text":"Missing"}]"#;
+        let data = r#"{"pc":"X","disks":[{"name":"C","free":2},{"name":"D","free":1},{"name":"E","free":4}]}"#;
+        assert_eq!(texts(&body(card, data).unwrap()), ["0 C of X", "[0.25]", "2 E of X", "[0.5]"]);
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        assert!(body(r#"[{"type":"Media"}]"#, "{}").unwrap_err().contains("Media"));
+        assert!(body(r#"[{"type":"TextBlock","text":"${a"}]"#, "{}").is_err());
+        assert!(build(&Value::parse("{}").unwrap(), &Value::Null).is_err());
+        let list = format!("[{}0]", "0,".repeat(MOST_ITEMS));
+        assert!(body(r#"[{"type":"TextBlock","$data":"${$root}"}]"#, &list).is_err());
+    }
+
+    #[test]
+    fn shows_dates() {
+        let same = ["2026-06-30T22:15:00Z", "2026-06-30T22:15:00.123Z", "2026-07-01T00:15:00+02:00"];
+        let times = same.map(|time| with_dates(&format!("At {{{{TIME({time})}}}}, {{{{DATE({time}, SHORT)}}}}.")));
+        assert!(times[0].starts_with("At ") && !times[0].contains("{{"), "{}", times[0]);
+        assert!(times.iter().all(|time| *time == times[0]), "{times:?}");
+        assert_eq!(with_dates("{{TIME(soon)}} {{"), "{{TIME(soon)}} {{");
+    }
+}
