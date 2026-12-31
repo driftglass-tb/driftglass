@@ -61,6 +61,8 @@ const PADDING: f32 = 14.0;
 const FIRST_GAP: (f32, f32) = (10.0, 80.0);
 const TICK_MS: u32 = 1000;
 
+/// Of what a widget can do, at most on one page.
+const LINES: usize = 6;
 const BLOCKED: &str = "Driftglass has blocked this widget, because something is wrong with it.";
 /// The screen is about to show something new, for what moves.
 const WM_FRAME: u32 = WM_APP + 2;
@@ -118,9 +120,12 @@ struct Card {
     /// Where the script is from, and whether we're still asking if it may run.
     origin: Option<Origin>,
     is_asking: bool,
-    ask_page: usize,
-    /// When to look for a new list of what's blocked. Nothing while it's on its way.
-    check_blocked: Option<Instant>,
+    /// The first line of what it can do that's shown, and how many fit.
+    ask_from: usize,
+    ask_count: usize,
+    /// When to look at the list of what's blocked, and whether a new one is on its way.
+    check_blocked: Instant,
+    is_fetching: bool,
     /// It can't start without one.
     needs_list: bool,
     /// Our own settings of the widget are shown, instead of what's in it.
@@ -237,8 +242,10 @@ pub fn run(which: &str) -> AnyResult<()> {
             events: Vec::new(),
             origin: None,
             is_asking: false,
-            ask_page: 0,
-            check_blocked: Some(Instant::now()),
+            ask_from: 0,
+            ask_count: 1,
+            check_blocked: Instant::now(),
+            is_fetching: false,
             needs_list: false,
             in_settings: false,
             settings_error: None,
@@ -433,10 +440,10 @@ impl Card {
         if let Some(worker) = &self.worker {
             worker.check();
         }
-        if self.is_script && self.check_blocked.is_some_and(|when| Instant::now() > when) {
-            self.check_blocked = Some(Instant::now() + Duration::from_secs(60));
+        if self.is_script && Instant::now() > self.check_blocked {
+            self.check_blocked = Instant::now() + Duration::from_secs(60);
             let is_ours = self.origin.as_ref().is_some_and(|origin| origin.level != trust::Level::Own);
-            if (is_ours || self.needs_list) && Blocked::saved().is_none_or(|(_, is_old)| is_old) {
+            if (is_ours || self.needs_list) && !self.is_fetching && Blocked::saved().is_none_or(|(_, is_old)| is_old) {
                 self.get_blocked();
             }
             // Maybe another widget got a new one.
@@ -470,7 +477,7 @@ impl Card {
     }
 
     fn get_blocked(&mut self) {
-        self.check_blocked = None;
+        self.is_fetching = true;
         let (hwnd, arrivals) = (self.hwnd.0 as isize, self.arrivals.0.clone());
         std::thread::spawn(move || {
             let _ = arrivals.send(Arrived { version: 0, what: What::Blocked(Blocked::fetch()) });
@@ -479,7 +486,7 @@ impl Card {
     }
 
     fn blocked_arrived(&mut self, result: Result<(), String>) {
-        self.check_blocked = Some(Instant::now() + Duration::from_secs(60));
+        self.is_fetching = false;
         match result {
             Ok(()) if self.needs_list => self.changed = None, // it was waiting for this
             Ok(()) => self.stop_if_blocked(),
@@ -505,7 +512,7 @@ impl Card {
     fn stop_script(&mut self) {
         self.save();
         (self.worker, self.saved, self.origin) = (None, None, None);
-        (self.is_asking, self.ask_page, self.needs_list) = (false, 0, false);
+        (self.is_asking, self.ask_from, self.needs_list) = (false, 0, false);
         self.items.clear();
         self.sources.clear();
         self.data_error = None;
@@ -520,11 +527,12 @@ impl Card {
         let remembered = Remembered::load()?;
         let origin = trust::origin(&package, &script::signature(folder)?, &remembered)?;
         sources::read_needs(package.manifest.get("needs"))?;
+        Saved::new(package.manifest.get("needs"))?;
         if origin.level != trust::Level::Own {
             let Some((blocked, _)) = Blocked::saved() else {
                 self.stop_script();
                 self.file_error = Some("Checking if this widget is blocked…".into());
-                (self.needs_list, self.check_blocked) = (true, Some(Instant::now()));
+                (self.needs_list, self.check_blocked) = (true, Instant::now());
                 return Ok(());
             };
             if blocked.has(&origin) {
@@ -674,7 +682,21 @@ impl Card {
         };
         let mut placed = Vec::new();
         let inside = width - 2.0 * PADDING;
-        let ours = if self.is_asking { Some(self.ask_view()) } else { self.in_settings.then(|| self.settings_view()) };
+        let ours = if self.is_asking {
+            // As many as fit, so that the buttons are always there.
+            let most = (monitor.bounds.bottom - monitor.bounds.top) as f32 * 96.0 / monitor.dpi as f32 - 2.0 * PADDING;
+            self.ask_count = LINES;
+            loop {
+                let view = self.ask_view();
+                let bottom = self.painter.place(&view, (PADDING, PADDING), inside, &mut Vec::new())?;
+                if bottom <= most || self.ask_count == 1 {
+                    break Some(view);
+                }
+                self.ask_count -= 1;
+            }
+        } else {
+            self.in_settings.then(|| self.settings_view())
+        };
         let items = ours.as_ref().unwrap_or(&self.items);
         let mut bottom = self.painter.place(items, (PADDING, PADDING), inside, &mut placed)?;
         let error = if self.in_settings { None } else { self.data_error.as_ref() };

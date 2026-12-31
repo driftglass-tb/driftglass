@@ -21,8 +21,6 @@ const SETTING: &str = "setting/";
 /// More than anyone can do while a script is busy.
 const MOST_EVENTS: usize = 100;
 const LONGEST_COPY: usize = 100_000;
-/// Of what a widget can do, on one page.
-const LINES: usize = 5;
 
 fn scale(hwnd: HWND) -> f32 {
     Monitor::get(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
@@ -191,7 +189,7 @@ impl Card {
             }
             Action::Done => self.finish_settings(),
             Action::Allow => self.allow(),
-            Action::More => self.ask_page += 1,
+            Action::More => self.ask_from += self.ask_count,
             Action::Refuse => {
                 // Not right away, because this is still being used.
                 let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -446,9 +444,9 @@ impl Card {
         if lines.is_empty() {
             all.push(element(8.0, line("It can’t see or do anything outside its own window.")));
         }
-        // A few at a time, so that it always fits, and can only be agreed to at the end.
-        let is_last = (self.ask_page + 1) * LINES >= lines.len();
-        for line in lines.into_iter().skip(self.ask_page * LINES).take(LINES) {
+        // A few at a time, and it can only be agreed to at the end.
+        let is_last = self.ask_from + self.ask_count >= lines.len();
+        for line in lines.into_iter().skip(self.ask_from).take(self.ask_count) {
             let what = format!("• {}{}", line.what, if line.is_new { " (new)" } else { "" });
             all.push(element(8.0, text(what, 13.0, line.is_new, false, Color::Default)));
             if !line.detail.is_empty() {

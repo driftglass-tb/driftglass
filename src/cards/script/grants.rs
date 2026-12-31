@@ -29,7 +29,7 @@ fn grants(needs: &Value) -> Vec<Grant<'_>> {
             // Shown as settings, or only about the widget itself.
             _ => continue,
         };
-        let days = need.get("days").number().unwrap_or(1.0);
+        let days = need.get("days").number().unwrap_or(1.0).floor();
         for hole in Request::read(need).map(|request| request.holes()).unwrap_or_default() {
             if needs.get(&hole).get("type").text() == "setting.secret" {
                 let target = format!("{target} {hole}");
@@ -50,6 +50,15 @@ impl Grant<'_> {
     }
 }
 
+/// Whether it only takes some records, by what's in them.
+fn chooses(shape: &Value) -> bool {
+    match shape {
+        Value::Object(parts) => parts.iter().any(|(kind, inside)| kind == "literal" || chooses(inside)),
+        Value::List(all) => all.iter().any(chooses),
+        _ => false,
+    }
+}
+
 /// Whether everything that fits `new` was already given by `old`.
 fn shape_covers(old: &Value, new: &Value) -> bool {
     let part = |shape: &'_ Value, kind: &str| match shape {
@@ -67,7 +76,8 @@ fn shape_covers(old: &Value, new: &Value) -> bool {
     }
     // Knowing that something is missing isn't something to ask about.
     if let Some(new) = part(new, "maybe") {
-        return shape_covers(old, &new);
+        // Unless it had to be there, to choose which records it's about.
+        return shape_covers(old, &new) && (part(old, "maybe").is_some() || !chooses(old));
     }
     if let Some(old) = part(old, "maybe") {
         return shape_covers(&old, new);
@@ -77,7 +87,11 @@ fn shape_covers(old: &Value, new: &Value) -> bool {
     }
     if let (Some(old), Some(Value::Object(new))) = (part(old, "object"), part(new, "object")) {
         let has = |name: &str| matches!(&old, Value::Object(old) if old.iter().any(|(other, _)| other == name));
-        return new.iter().all(|(name, new)| has(name) && shape_covers(old.get(name), new));
+        // Leaving out what chose the records gives fields of others.
+        let is_left_out = |name: &str| !new.iter().any(|(other, _)| other == name);
+        let Value::Object(fields) = &old else { return false };
+        return new.iter().all(|(name, new)| has(name) && shape_covers(old.get(name), new))
+            && !fields.iter().any(|(name, shape)| is_left_out(name) && chooses(shape));
     }
     match (old.text(), part(new, "literal")) {
         ("text", Some(Value::Text(_))) | ("number", Some(Value::Number(_))) | ("boolean", Some(Value::Bool(_))) => true,
@@ -139,7 +153,7 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
         // What differs per file or day isn't part of the folder.
         let is_open = |part: &&str| part.contains('*') || ["{year}", "{month}", "{day}"].contains(part);
         let parts: Vec<&str> = target.split('/').collect();
-        let fixed = parts.iter().position(|part| is_open(part)).unwrap_or(parts.len());
+        let fixed = parts.iter().position(is_open).unwrap_or(parts.len());
         let place = || {
             let rest = parts[1.min(fixed)..fixed].join("\\");
             let base = if parts[0] == "{home}" { "your user folder" } else { "the data of your apps" };
@@ -159,9 +173,9 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
         fields(grant.shape, "", &mut names);
         let scope = match grant.kind {
             "files.newest" if parts[fixed..].iter().any(|part| part.starts_with('{')) => {
-                format!("{} of the last {} days", parts[parts.len() - 1], grant.days)
+                format!("{} of the last {} days", parts[fixed..].join("\\"), grant.days)
             }
-            "files.newest" => parts[parts.len() - 1].into(),
+            "files.newest" => parts[fixed..].join("\\"),
             // Without the site, and without the headers.
             "http.get" => {
                 let address = target.split(' ').next().unwrap_or_default();
@@ -214,15 +228,15 @@ mod tests {
             lines.iter().map(|line| format!("{}{}: {}", line.what, mark(line.is_new), line.detail)).collect()
         };
         assert_eq!(show(describe(&needs(OLD), None)), [
-            "Reads files in .codex\\sessions in your user folder: a-*.jsonl of the last 7 days: at, used.percent",
+            "Reads files in .codex\\sessions in your user folder: {year}\\a-*.jsonl of the last 7 days: at, used.percent",
             "Sends the key that you fill in to api.example.com: ",
             "Gets data from api.example.com: /{city}?k={key}: all of it",
             "Opens pages on example.com when you click: ",
         ]);
         // Each with what changed, also if the first part is the same.
         for (from, to, line) in [
-            (r#""days":7"#, r#""days":9"#, "Reads files in .codex\\sessions in your user folder (new): a-*.jsonl of the last 9 days: at, used.percent"),
-            ("a-*.jsonl", "*.jsonl", "Reads files in .codex\\sessions in your user folder (new): *.jsonl of the last 7 days: at, used.percent"),
+            (r#""days":7"#, r#""days":9"#, "Reads files in .codex\\sessions in your user folder (new): {year}\\a-*.jsonl of the last 9 days: at, used.percent"),
+            ("a-*.jsonl", "*.jsonl", "Reads files in .codex\\sessions in your user folder (new): {year}\\*.jsonl of the last 7 days: at, used.percent"),
             ("/{city}?k", "/all/{city}?k", "Gets data from api.example.com (new): /all/{city}?k={key}: all of it"),
         ] {
             let lines = show(describe(&needs(&OLD.replace(from, to)), Some(&needs(OLD))));
@@ -239,6 +253,7 @@ mod tests {
         assert!(covers(&old, &old));
         for (from, to) in [
             (r#""days":7"#, r#""days":3"#),
+            (r#""days":7"#, r#""days":7.5"#),
             (r#""at":"time","used""#, r#""at":"time","used""#),
             (r#"{"maybe":{"object":{"percent":"percent"}}}"#, r#"{"object":{"percent":"percent"}}"#),
             (r#""title":"City""#, r#""title":"Town""#),
@@ -284,6 +299,8 @@ mod tests {
             (r#"{"object":{"a":"text"}}"#, r#"{"list":{"object":{"a":"text"}}}"#),
             (r#"{"either":["text",{"object":{"a":"text"}}]}"#, r#"{"object":{"a":"text","b":"text"}}"#),
             (r#""text""#, r#""boolean""#),
+            (r#"{"object":{"kind":{"literal":"a"},"b":"text"}}"#, r#"{"object":{"b":"text"}}"#),
+            (r#"{"object":{"kind":{"literal":"a"}}}"#, r#"{"object":{"kind":{"maybe":{"literal":"a"}}}}"#),
         ] {
             assert!(!covers(old, new), "{old} {new}");
         }
