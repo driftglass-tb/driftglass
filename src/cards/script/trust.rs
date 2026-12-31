@@ -100,10 +100,11 @@ pub struct Remembered {
 }
 
 /// So that two programs don't change it at the same time, and lose what the other did.
-struct Lock(HANDLE);
+pub struct Lock(HANDLE);
 
 impl Lock {
-    fn wait() -> Result<Self, String> {
+    /// The same thread can have more than one.
+    pub fn wait() -> Result<Self, String> {
         unsafe {
             let mutex = CreateMutexW(None, false, w!("Local\\DriftglassWidgets")).map_err(|error| error.message())?;
             let result = WaitForSingleObject(mutex, 10_000);

@@ -6,6 +6,7 @@ use super::{MANIFEST, Package, SCRIPT, SIGNATURE, saved};
 use crate::http;
 use crate::start::catalog::{self, sha256};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Isolation::DeleteAppContainerProfile;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -126,13 +127,9 @@ fn read_item(json: &Value) -> Option<Item> {
 /// Everything in it, each with a `state`: new, installed, update, or newer if what's here
 /// is a later version. One that was put here by hand is new, because it isn't reviewed.
 pub fn offers() -> Result<String, String> {
-    let installed = all();
+    let (installed, remembered) = (all(), Remembered::load()?);
     let offers = read(&catalog::fetch(catalog::LIST)?)?.into_iter().map(|item| {
-        let mut mine = installed.iter().filter_map(|widget| widget.found.as_ref().ok());
-        let mine = mine.find(|(_, origin)| origin.identity == item.identity);
-        let version = |json: &Value| -> Vec<u32> {
-            json.get("version").text().split('.').map(|part| part.parse().unwrap_or(0)).collect()
-        };
+        let mine = choose(&installed, &item.identity, &remembered).and_then(|widget| widget.found.as_ref().ok());
         let state = match mine {
             Some((package, origin)) if hash_of(package) == item.hash => {
                 if origin.level == Level::Catalog { "installed" } else { "new" }
@@ -154,6 +151,20 @@ fn hash_of(package: &Package) -> String {
     sha256(package.manifest_text.as_bytes()).unwrap_or_default()
 }
 
+fn version(json: &Value) -> Vec<u32> {
+    json.get("version").text().split('.').map(|part| part.parse().unwrap_or(0)).collect()
+}
+
+/// Where a widget is: the latest one, and the reviewed one of those. Or else a folder that
+/// it was in, if what's there now can't be used.
+fn choose<'a>(all: &'a [Installed], identity: &str, remembered: &Remembered) -> Option<&'a Installed> {
+    let whole = all.iter().filter_map(|widget| Some((widget, widget.found.as_ref().ok()?)));
+    let whole = whole.filter(|(_, (_, origin))| origin.identity == identity);
+    let best = whole.max_by_key(|(_, (package, origin))| (version(&package.manifest), origin.level == Level::Catalog));
+    let damaged = || all.iter().find(|widget| widget.found.is_err() && remembered.is_in(&widget.name) == Some(identity));
+    best.map(|(widget, _)| widget).or_else(damaged)
+}
+
 /// Installs or updates one. If it needs something that wasn't agreed to yet, nothing happens
 /// other than saying what that is, unless `agreed` is the package that was asked about.
 pub fn install(key: &str, agreed: &str) -> Result<String, String> {
@@ -165,13 +176,10 @@ pub fn install(key: &str, agreed: &str) -> Result<String, String> {
         Ok(ready) => ready,
         Err(question) => return Ok(question),
     };
-    let existing = all().into_iter().find(|widget| {
-        widget.found.as_ref().is_ok_and(|(_, origin)| origin.identity == ready.origin.identity)
-    });
-    let remembered = Remembered::load()?;
-    // Also where a damaged one of it is.
-    let is_damaged = remembered.is_in(&ready.name) == Some(ready.origin.identity.as_str());
-    let old = existing.map(|widget| widget.name).or(is_damaged.then(|| ready.name.clone()));
+    // From here on, nothing else changes any of them.
+    let _lock = trust::Lock::wait()?;
+    let all = all();
+    let old = choose(&all, &ready.origin.identity, &Remembered::load()?).map(|widget| widget.name.clone());
     let name = old.clone().unwrap_or(ready.name.clone());
     replace(&folder()?, &name, old.is_some(), &ready)?;
     Remembered::change(|now| {
@@ -228,9 +236,10 @@ fn prepare(
 /// in the old folder is kept, next to the widgets.
 fn replace(widgets: &Path, name: &str, is_update: bool, ready: &Ready) -> Result<(), String> {
     let show = |error: std::io::Error| format!("The widget can’t be saved: {error}");
-    let aside = |what: &str| widgets.with_file_name(format!("widgets-{what}")).join(format!("{name}-{}", std::process::id()));
+    // Never used before, because what's kept in an old one is in the way.
+    let when = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let aside = |what: &str| widgets.with_file_name(format!("widgets-{what}")).join(format!("{name}-{when}"));
     let (new, old, folder) = (aside("new"), aside("old"), widgets.join(name));
-    let _ = std::fs::remove_dir_all(&new);
     std::fs::create_dir_all(widgets).map_err(show)?;
     std::fs::create_dir_all(&new).map_err(show)?;
     for (file, text) in [(SCRIPT, &ready.package.script), (MANIFEST, &ready.package.manifest_text), (SIGNATURE, &ready.signature)] {
@@ -404,6 +413,28 @@ pub mod tests {
     }
 
     #[test]
+    fn finds_the_right_one_of_a_widget() {
+        let text = manifest("{}", "x");
+        let make = |name: &str, version: &str, level: Level| {
+            let package = Package::new(text.replace("1.0", version), "x".into()).unwrap();
+            let mut origin = trust::from_signer(&package, Signer::Us("key".into()), &Remembered::default()).unwrap();
+            origin.level = level;
+            Installed { name: name.into(), found: Ok((package, origin)) }
+        };
+        let broken = |name: &str| Installed { name: name.into(), found: Err("x".into()) };
+        let mut remembered = Remembered::default();
+        remembered.put_in("c", "github/7/a");
+        let name = |all: &[Installed]| choose(all, "github/7/a", &remembered).map(|widget| widget.name.clone());
+        let all = [make("a", "1.0", Level::Signed), make("b", "1.10", Level::Signed), make("d", "1.10", Level::Catalog), broken("c")];
+        assert_eq!(name(&all).as_deref(), Some("d"));
+        assert_eq!(name(&[broken("a"), broken("c")]).as_deref(), Some("c"));
+        // Something else is in that folder now.
+        let mut other = make("c", "1.0", Level::Signed);
+        other.found.as_mut().unwrap().1.identity = "github/8/b".into();
+        assert_eq!(name(&[other]), None);
+    }
+
+    #[test]
     fn an_update_replaces_only_the_widget() {
         let root = std::env::temp_dir().join(format!("driftglass-installed-{}", std::process::id()));
         let widgets = root.join("widgets");
@@ -421,9 +452,14 @@ pub mod tests {
         std::fs::write(widgets.join("a-7/notes.txt"), "mine").unwrap();
         replace(&widgets, "a-7", true, &ready("two")).unwrap();
         assert_eq!(script(), "two");
-        let old = root.join("widgets-old").join(format!("a-7-{}", std::process::id()));
+        let mut old = std::fs::read_dir(root.join("widgets-old")).unwrap();
+        let old = old.next().unwrap().unwrap().path();
         assert_eq!(std::fs::read_to_string(old.join("notes.txt")).unwrap(), "mine");
         assert!(!old.join(SCRIPT).exists() && !root.join("widgets-new").exists());
+        // What was kept isn't in the way.
+        std::fs::write(widgets.join("a-7/notes.txt"), "more").unwrap();
+        replace(&widgets, "a-7", true, &ready("three")).unwrap();
+        assert_eq!(script(), "three");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
