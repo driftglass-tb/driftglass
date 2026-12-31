@@ -5,13 +5,17 @@
 //! The script runs in a locked-down process. This one gets the data for it, and draws.
 
 pub mod files;
+mod grants;
 pub mod sandbox;
 pub mod saved;
 pub mod shape;
+mod sign;
+pub mod trust;
 pub mod web;
 pub mod worker;
 
 use super::value::Value;
+use crate::start::catalog::sha256;
 use files::{Newest, Pattern};
 use shape::Shape;
 use std::fs::File;
@@ -22,6 +26,7 @@ use web::{Address, Request};
 
 pub const MANIFEST: &str = "widget.json";
 pub const SCRIPT: &str = "widget.js";
+pub const SIGNATURE: &str = "widget.sig";
 const FORMAT: f64 = 1.0;
 const LARGEST_MANIFEST: usize = 256 << 10;
 pub const MOST_NEEDS: usize = 32;
@@ -128,28 +133,50 @@ pub fn loading() -> Value {
 
 pub struct Package {
     pub manifest: Value,
+    /// Exactly as it was signed.
+    pub manifest_text: String,
     pub script: String,
 }
 
 impl Package {
+    /// Everything is read once, so that what's checked is also what runs.
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let read = |name: &str, largest: usize| {
-            let mut text = String::new();
-            let read = File::open(folder.join(name));
-            let read = read.and_then(|file| file.take(largest as u64 + 1).read_to_string(&mut text));
-            match read {
-                Ok(length) if length > largest => Err(format!("{name} is too large.")),
-                Ok(_) => Ok(text),
-                Err(error) => Err(format!("{name} can’t be read: {error}")),
-            }
-        };
-        let manifest = Value::parse(&read(MANIFEST, LARGEST_MANIFEST)?).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
+        let manifest_text = read(folder, MANIFEST, LARGEST_MANIFEST)?;
+        let manifest = Value::parse(&manifest_text).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
         if manifest.get("format").number() != Some(FORMAT) {
             return Err("This widget needs another version of Driftglass.".into());
         }
-        let script = read(SCRIPT, worker::LONGEST_SCRIPT)?;
-        Ok(Self { manifest, script })
+        let script = read(folder, SCRIPT, worker::LONGEST_SCRIPT)?;
+        let hash = sha256(script.as_bytes()).map_err(|error| error.message())?;
+        if manifest.get("files").get(SCRIPT).text() != hash {
+            return Err("This widget was changed after it was built.".into());
+        }
+        Ok(Self { manifest, manifest_text, script })
     }
+}
+
+fn read(folder: &Path, name: &str, largest: usize) -> Result<String, String> {
+    let mut text = String::new();
+    let read = File::open(folder.join(name));
+    let read = read.and_then(|file| file.take(largest as u64 + 1).read_to_string(&mut text));
+    match read {
+        Ok(length) if length > largest => Err(format!("{name} is too large.")),
+        Ok(_) => Ok(text),
+        Err(error) => Err(format!("{name} can’t be read: {error}")),
+    }
+}
+
+/// What's in `widget.sig`.
+pub fn signature(folder: &Path) -> Result<String, String> {
+    let signature = read(folder, SIGNATURE, 1000);
+    signature.map_err(|_| "This widget isn’t signed, so it can’t be used. The Widget toolkit signs what you build.".into())
+}
+
+/// For what's built here, so that it runs on this PC and nowhere else.
+pub fn sign_own(folder: &Path) -> Result<(), String> {
+    let manifest = read(folder, MANIFEST, LARGEST_MANIFEST)?;
+    let signature = sign::sign_own(manifest.as_bytes()).map_err(|error| error.message())?;
+    std::fs::write(folder.join(SIGNATURE), signature).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -169,11 +196,27 @@ mod tests {
         format!(r#"{{"data":{data},"events":{events}}}"#)
     }
 
+    #[test]
+    fn a_changed_script_is_refused() {
+        let copy = std::env::temp_dir().join(format!("driftglass-package-{}", std::process::id()));
+        std::fs::create_dir_all(&copy).unwrap();
+        for name in [MANIFEST, SCRIPT] {
+            std::fs::copy(folder("clock").join(name), copy.join(name)).unwrap();
+        }
+        assert!(Package::read(&copy).is_ok());
+        let script = std::fs::read_to_string(copy.join(SCRIPT)).unwrap();
+        std::fs::write(copy.join(SCRIPT), script + " ").unwrap();
+        let changed = Package::read(&copy).err();
+        assert!(signature(&copy).is_err());
+        std::fs::remove_dir_all(&copy).unwrap();
+        assert!(changed.unwrap().contains("changed"));
+    }
+
     /// The compiler reads them from the source, and `library.js` makes the same when it's run.
     #[test]
     fn the_widgets_say_what_they_need() {
         for name in WIDGETS {
-            let Package { manifest, script } = Package::read(&folder(name)).unwrap();
+            let Package { manifest, script, .. } = Package::read(&folder(name)).unwrap();
             let script = script.replace("export default load(", "const it = load(")
                 + "export default { view: () => ({ type: 'needs', needs: it.needs }) };";
             let answer = worker::tests::answers(&script, &[&request("{}", "[]")]).unwrap().remove(0);

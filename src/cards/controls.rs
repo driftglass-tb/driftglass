@@ -4,15 +4,17 @@
 use super::card::{Action, Align, Color, Element, Input, Kind, Text};
 use super::script;
 use super::script::saved::LONGEST_SECRET;
+use super::script::trust::{self, Level, Remembered};
 use super::value::Value;
 use super::view::{Control, Placed};
 use super::{Card, store};
 use crate::monitor::Monitor;
 use crate::start::act;
 use crate::start::field::Field;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 /// Before the name of a setting, for its input.
 const SETTING: &str = "setting/";
@@ -186,6 +188,11 @@ impl Card {
                 }
             }
             Action::Done => self.finish_settings(),
+            Action::Allow => self.allow(),
+            Action::Refuse => {
+                // Not right away, because this is still being used.
+                let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 
@@ -400,6 +407,59 @@ impl Card {
         if self.settings_error.is_none() {
             self.close_settings();
         }
+    }
+
+    fn allow(&mut self) {
+        let (Some(origin), true) = (&self.origin, self.is_asking) else { return };
+        let agreed = Remembered::load().and_then(|mut remembered| remembered.agree(origin, self.card.get("needs")));
+        match agreed {
+            Ok(()) => self.changed = None, // so that it's read again, and starts
+            Err(error) => self.file_error = Some(error),
+        }
+        self.tick();
+    }
+
+    /// Who made a widget and what it can do, before it runs.
+    pub fn ask_view(&self) -> Vec<Element> {
+        let Some(origin) = &self.origin else { return Vec::new() };
+        let is_reviewed = origin.level == Level::Catalog;
+        let text = |text: String, size: f32, bold: bool, subtle: bool, color: Color| {
+            Kind::Text(Text { text, size, bold, subtle, color, align: Align::Left, wrap: true })
+        };
+        let line = |line: &str| text(line.into(), 13.0, false, false, Color::Default);
+        let element = |spacing: f32, kind: Kind| Element { spacing, kind };
+        let title = self.card.get("title").text();
+        let mut all = Vec::new();
+        if !is_reviewed {
+            let warning = "Nobody at Driftglass has reviewed this widget";
+            all.push(element(0.0, text(warning.into(), 13.0, true, false, Color::Attention)));
+        }
+        // In quotes, because they chose it.
+        let who = format!("“{title}”, by {} on GitHub", origin.publisher);
+        all.push(element(8.0, text(who, 13.0, is_reviewed, false, Color::Default)));
+        let needs = self.card.get("needs");
+        let remembered = Remembered::load().unwrap_or_default();
+        let before = remembered.before(origin).map(trust::describe);
+        let lines = trust::describe(needs);
+        if lines.is_empty() {
+            all.push(element(8.0, line("It can’t see or do anything outside its own window.")));
+        }
+        for (what, fields) in lines {
+            let is_new = before.as_ref().is_some_and(|before| !before.contains(&(what.clone(), fields.clone())));
+            let what = format!("• {what}{}", if is_new { " (new)" } else { "" });
+            all.push(element(8.0, text(what, 13.0, is_new, false, Color::Default)));
+            if !fields.is_empty() {
+                all.push(element(1.0, text(format!("   {fields}"), 11.5, false, true, Color::Default)));
+            }
+        }
+        if trust::can_leak(needs) {
+            all.push(element(10.0, line("It could put what it reads in a link that you click.")));
+        }
+        let button = |label: &str, does: Action, primary: bool| Kind::Button { text: label.into(), does, primary, wide: true };
+        let yes = if is_reviewed { "Turn on" } else { "Turn on anyway" };
+        all.push(element(14.0, button(yes, Action::Allow, is_reviewed)));
+        all.push(element(6.0, button("Not now", Action::Refuse, !is_reviewed)));
+        all
     }
 
     pub fn settings_view(&self) -> Vec<Element> {

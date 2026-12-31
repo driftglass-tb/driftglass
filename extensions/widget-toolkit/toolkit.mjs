@@ -1,7 +1,7 @@
 // The commands of the toolkit. The Start menu starts these, and they work in a terminal too:
-//   node toolkit.mjs new "My widget" | try <folder> | build <folder> | setup
+//   node toolkit.mjs new "My widget" | try <folder> | build <folder> | publish <folder> | setup
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -40,6 +40,12 @@ function build(folder) {
     rmSync(join(into, `${name}.new`), { force: true });
     writeFileSync(join(into, `${name}.new`), text, { flag: 'wx' });
     renameSync(join(into, `${name}.new`), join(into, name));
+  }
+  // With a key that Driftglass keeps on this PC, so it runs here and nowhere else.
+  const signed = spawnSync(exe, ['--sign-widget', into], { encoding: 'utf8' });
+  if (signed.status !== 0) {
+    console.log(signed.error ? `Driftglass can’t be started: ${exe}` : `It couldn’t be signed. ${signed.stderr}`);
+    return false;
   }
   console.log(`${new Date().toLocaleTimeString()} Built ${basename(folder)}`);
   return true;
@@ -92,6 +98,26 @@ async function tryOut(folder) {
   await new Promise(() => {});
 }
 
+/** Opens the form that asks for a build that others can run, filled in. */
+function publish(folder) {
+  const { errors } = compile(folder, typescript.load());
+  if (errors.length) throw new Error(`${errors.join('\n')}\n\nFix this first.`);
+  const git = (...rest) => {
+    const { status, stdout } = spawnSync('git', ['-C', folder, ...rest], { encoding: 'utf8' });
+    return status === 0 ? stdout.trim() : undefined;
+  };
+  const repository = /github\.com[/:]([\w-]+\/[\w.-]+?)(\.git)?$/.exec(git('remote', 'get-url', 'origin') ?? '')?.[1];
+  if (!repository) throw new Error('Put it in a public repository on GitHub first, with that as “origin”.');
+  if (git('status', '--porcelain', '--', '.')) throw new Error('There are changes that aren’t committed yet.');
+  const commit = git('rev-parse', 'HEAD');
+  if (!git('branch', '--remotes', '--contains', commit)) throw new Error('Push it to GitHub first.');
+  const address = new URL('https://github.com/driftglass-tb/widget-builds/issues/new');
+  const answers = { template: 'build.yml', title: `Build: ${basename(folder)}`, repository, commit, folder: git('rev-parse', '--show-prefix').replace(/\/$/, '') };
+  for (const [name, answer] of Object.entries(answers)) address.searchParams.set(name, answer);
+  console.log(`Press Create in your browser, and the answer comes there in a few minutes.\n${address}`);
+  spawn('explorer.exe', [address.href], { stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
 /** What the Start menu shows for what's typed. */
 function list(query) {
   const wanted = query.trim().toLowerCase();
@@ -104,6 +130,7 @@ function list(query) {
     run(`Try ${name}`, 'Shows it, and again when you save', 'try', join(projects, name)),
     { title: `Open the folder of ${name}`, detail: 'widget.ts is the widget', open: join(projects, name) },
     run(`Build ${name}`, 'Makes the package', 'build', join(projects, name)),
+    run(`Publish ${name}`, 'Asks for one that others can run', 'publish', join(projects, name)),
   ]);
   if (wanted) results.push(run(`New widget called ${query.trim()}`, 'Makes one that works', 'new', query.trim()));
   if (!results.length) results.push({ title: 'Type a name for your first widget', type: 'widget ' });
@@ -131,8 +158,11 @@ try {
     const worked = build(folder);
     if (worked) console.log(join(folder, 'build'));
     process.exitCode = worked ? 0 : 1;
+  } else if (command === 'publish') {
+    await setup();
+    publish(folder);
   } else {
-    console.log('Use this with: new <name>, try <folder>, build <folder> or setup');
+    console.log('Use this with: new <name>, try <folder>, build <folder>, publish <folder> or setup');
     process.exitCode = 1;
   }
 } catch (error) {
@@ -140,7 +170,7 @@ try {
   process.exitCode = 1;
 }
 // The window would be gone before anyone could read it.
-if (command === 'build' && process.stdin.isTTY && process.env.DRIFTGLASS_SETTINGS !== undefined) {
+if (['build', 'publish'].includes(command) && process.stdin.isTTY && process.env.DRIFTGLASS_SETTINGS !== undefined) {
   await createInterface({ input: process.stdin, output: process.stdout }).question('\nPress Enter to close.');
   process.exit();
 }
