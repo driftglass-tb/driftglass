@@ -7,6 +7,13 @@ use windows::Win32::System::Time::SystemTimeToFileTime;
 
 const DEEPEST: usize = 16;
 
+/// What picking may still take. The steps are for shapes with a lot of `Either`.
+struct Budget {
+    bytes: usize,
+    steps: usize,
+}
+const MOST_STEPS: usize = 2_000_000;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Number,
@@ -65,13 +72,15 @@ impl Shape {
     /// The part of `value` that has this shape. Nothing if it doesn't have it, or if that
     /// would take more than about `most` bytes.
     pub fn pick(&self, value: &Value, most: usize) -> Option<Value> {
-        self.pick_within(value, &mut { most })
+        self.pick_within(value, &mut Budget { bytes: most, steps: MOST_STEPS })
     }
 
-    fn pick_within(&self, value: &Value, left: &mut usize) -> Option<Value> {
+    fn pick_within(&self, value: &Value, left: &mut Budget) -> Option<Value> {
         // Also counts what's missing in the value, because that's filled in for every item.
-        let size = if let Value::Text(text) = value { text.len() } else { 0 };
-        *left = left.checked_sub(size + size_of::<Value>())?;
+        let is_kept = matches!(self, Self::Text | Self::Literal(_));
+        let size = if is_kept { value.text().len() } else { 0 };
+        left.bytes = left.bytes.checked_sub(size + size_of::<Value>())?;
+        left.steps = left.steps.checked_sub(1)?;
         let mut pick = |shape: &Self, value: &Value| shape.pick_within(value, left);
         match (self, value) {
             (Self::Number, Value::Number(_)) | (Self::Text, Value::Text(_)) | (Self::Boolean, Value::Bool(_)) => {
@@ -86,10 +95,19 @@ impl Shape {
                 items.iter().map(|item| pick(shape, item)).collect::<Option<_>>().map(Value::List)
             }
             (Self::Object(fields), Value::Object(_)) => {
-                let fields = fields.iter().map(|(name, shape)| Some((name.clone(), pick(shape, value.get(name))?)));
+                let fields = fields.iter().map(|(name, shape)| {
+                    left.bytes = left.bytes.checked_sub(name.len())?;
+                    Some((name.clone(), shape.pick_within(value.get(name), left)?))
+                });
                 fields.collect::<Option<_>>().map(Value::Object)
             }
-            (Self::Either(one, other), _) => pick(one, value).or_else(|| pick(other, value)),
+            (Self::Either(one, other), _) => {
+                let bytes = left.bytes;
+                one.pick_within(value, left).or_else(|| {
+                    left.bytes = bytes; // nothing of the first one is kept
+                    other.pick_within(value, left)
+                })
+            }
             _ => None,
         }
     }
@@ -189,6 +207,11 @@ mod tests {
         let shape = shape(&format!(r#"{{"list":{{"object":{{{fields}}}}}}}"#));
         assert!(shape.pick(&Value::parse(&many).unwrap(), 10_000).is_none());
         assert!(shape.pick(&Value::parse(&many).unwrap(), 1_000_000).is_some());
+        let long = Shape::Object(vec![("x".repeat(500), Shape::Maybe(Shape::Text.into()))]);
+        assert!(long.pick(&Value::Object(Vec::new()), 400).is_none());
+        // One that doesn't match costs nothing.
+        let either = Shape::Either(Shape::Number.into(), Shape::Text.into());
+        assert!(either.pick(&Value::Text("x".repeat(600)), 1000).is_some());
     }
 
     #[test]

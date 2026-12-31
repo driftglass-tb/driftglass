@@ -121,18 +121,18 @@ impl Worker {
         std::thread::spawn(move || {
             let mut is_fine = write(&mut output, &script).is_ok();
             while let Ok(request) = waiting.recv() {
-                let answer = is_fine
+                let answer = (is_fine && request.len() <= LONGEST_REQUEST)
                     .then(|| write(&mut output, &request).ok().and_then(|()| read(&mut input, LONGEST_ANSWER)))
-                    .flatten();
+                    .flatten()
+                    .and_then(|answer| Value::parse(&answer));
                 is_fine = answer.is_some();
                 broke.store(!is_fine, Ordering::Relaxed);
                 *is_busy.lock().unwrap() = None;
-                send(match answer.map(|answer| Value::parse(&answer)) {
-                    Some(Some(answer)) => match answer.get("error") {
+                send(match answer {
+                    Some(answer) => match answer.get("error") {
                         Value::Text(error) => Err(error.clone()),
                         _ => Ok(answer),
                     },
-                    Some(None) => Err("The widget gave something that isn’t a view.".into()),
                     None => Err("The widget was stopped, because it asked for too much time or memory.".into()),
                 });
             }

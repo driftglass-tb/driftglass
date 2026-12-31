@@ -296,14 +296,15 @@ impl Card {
                 self.changed = Some(changed);
                 is_changed = true;
                 let file = file.clone();
-                match std::fs::read_to_string(&file) {
-                    Ok(_) if self.is_script => {
-                        if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
-                            self.file_error = Some(error);
-                        }
+                if self.is_script {
+                    if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
+                        self.file_error = Some(error);
                     }
-                    Ok(json) => self.load(&json),
-                    Err(error) => self.file_error = Some(format!("The card can’t be read: {error}")),
+                } else {
+                    match std::fs::read_to_string(&file) {
+                        Ok(json) => self.load(&json),
+                        Err(error) => self.file_error = Some(format!("The card can’t be read: {error}")),
+                    }
                 }
             }
         }

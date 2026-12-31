@@ -12,6 +12,8 @@ pub mod worker;
 use super::value::Value;
 use files::{Newest, Pattern};
 use shape::Shape;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -79,21 +81,21 @@ pub struct Package {
 
 impl Package {
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let read = |name: &str| {
-            std::fs::read_to_string(folder.join(name)).map_err(|error| format!("{name} can’t be read: {error}"))
+        let read = |name: &str, largest: usize| {
+            let mut text = String::new();
+            let read = File::open(folder.join(name));
+            let read = read.and_then(|file| file.take(largest as u64 + 1).read_to_string(&mut text));
+            match read {
+                Ok(length) if length > largest => Err(format!("{name} is too large.")),
+                Ok(_) => Ok(text),
+                Err(error) => Err(format!("{name} can’t be read: {error}")),
+            }
         };
-        let manifest = read(MANIFEST)?;
-        if manifest.len() > LARGEST_MANIFEST {
-            return Err(format!("{MANIFEST} is too large."));
-        }
-        let manifest = Value::parse(&manifest).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
+        let manifest = Value::parse(&read(MANIFEST, LARGEST_MANIFEST)?).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
         if manifest.get("format").number() != Some(FORMAT) {
             return Err("This widget needs another version of Driftglass.".into());
         }
-        let script = read(SCRIPT)?;
-        if script.len() > worker::LONGEST_SCRIPT {
-            return Err("The script of this widget is too large.".into());
-        }
+        let script = read(SCRIPT, worker::LONGEST_SCRIPT)?;
         Ok(Self { manifest, script })
     }
 }
