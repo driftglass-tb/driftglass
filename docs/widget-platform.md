@@ -87,6 +87,8 @@ This list is the whole platform. Anything that isn't on it can't be done.
 | `clock` | The time, every so often | Nothing |
 | `system.cpu`, `.memory`, `.disks` | Those numbers | Sees how busy your PC is |
 | `http.get(address, shape)` | The fields in `shape` | Gets data from api.example.com |
+| `http.image(address)` | An image, only to show | Shows an image from cam.example.com |
+| `imageAt(site)`, in the shape of an `http.get` | The images that the reply has the addresses of | Shows images from covers.example.com |
 | `files.json(path, shape)` | The fields in `shape` | Reads .claude\usage-cache.json in your user folder |
 | `files.newest(pattern, shape)` | The newest record that matches, from files with JSON on each line | Reads files in .codex\sessions in your user folder |
 | `setting.text`, `.number`, `.choice`, `.toggle` | What the user filled in | Shown as settings |
@@ -124,7 +126,7 @@ Details that matter:
 - **Driftglass has limits too:** on the bytes, records and time that a file need takes, and on how much waits
   to be done, for each widget and for all of them together.
 
-Not at first: sending data, programs on this PC (`127.0.0.1`), images from the web, sound, writing files,
+Not at first: sending data, programs on this PC (`127.0.0.1`), sound, writing files,
 and password boxes. Starting programs will never be on the list.
 
 ## The language
@@ -144,8 +146,12 @@ could use. What protects users is the next part.
 The view has the elements that cards have, plus buttons, inputs, images, scrolling, and `canvas` for drawing
 freely. An HTML-like way of writing can be added later.
 
-Images are PNG files, and are in `widget.json`, so they're signed with the rest. The script only has their names.
-Driftglass reads them with a decoder in safe Rust, and with limits on their size, because they come from others too.
+Images are in `widget.json`, so they're signed with the rest. The script only has their names. Driftglass reads them with
+decoders in safe Rust, and with limits on their size, because they come from others too.
+
+Those from the web follow the same rule as everything else: **a script can't put what it read in a request.** An
+address is a constant, or comes from a reply of the web, and never from the script or a file. Driftglass gets every image
+in a reply, also those that aren't shown, because otherwise a script could tell the site something by what it shows.
 
 ## Running it
 

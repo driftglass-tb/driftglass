@@ -24,7 +24,7 @@ use script::trust::{self, Blocked, Origin, Remembered};
 use script::worker::{Answer, Worker};
 use script::{Need, Package};
 use card::{Align, Color, Element, Kind, Text};
-use sources::Source;
+use sources::{Arrival, Source};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ struct Arrived {
 
 enum What {
     /// From the source with this name.
-    Data(String, Value),
+    From(String, Arrival),
     /// From the script.
     View(Answer),
     /// Whether the list of what's blocked arrived.
@@ -140,6 +140,8 @@ struct Card {
     usage: Use,
     /// How far each scrolled part is, by its name.
     scrolled: HashMap<String, f32>,
+    /// The bar that's being dragged, by the name of its part, and where on it.
+    dragged: Option<(String, f32)>,
     /// What the inputs started with, to notice another value.
     given: HashMap<String, String>,
     /// The first half of a character that's being typed.
@@ -294,6 +296,7 @@ fn show(which: &str, at: Option<(i32, i32)>) -> AnyResult<()> {
             placed: Vec::new(),
             usage: Use::default(),
             scrolled: HashMap::new(),
+            dragged: None,
             given: HashMap::new(),
             half: None,
             file_error: None,
@@ -397,7 +400,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_MOUSELEAVE => with_card(Card::mouse_left),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
-        WM_CAPTURECHANGED => with_card(|card| card.usage.pressed = None),
+        WM_CAPTURECHANGED => with_card(|card| (card.usage.pressed, card.dragged) = (None, None)),
         WM_CHAR => with_card(|card| card.typed(wp.0 as u16)),
         WM_KEYDOWN => {
             let mut is_used = false;
@@ -525,8 +528,8 @@ impl Card {
         for source in &mut self.sources {
             let (hwnd, version, name) = (self.hwnd.0 as isize, self.version, source.name.clone());
             let arrivals = self.arrivals.0.clone();
-            let send = move |data| {
-                let _ = arrivals.send(Arrived { version, what: What::Data(name, data) });
+            let send = move |arrival| {
+                let _ = arrivals.send(Arrived { version, what: What::From(name.clone(), arrival) });
                 let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
             };
             if let Some(data) = source.refresh(self.saved.as_ref(), send) {
@@ -611,7 +614,7 @@ impl Card {
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
         let pictures = script::images::read(manifest.get("images"))?;
-        self.painter.set_images(&self.target, pictures).map_err(|error| error.message())?;
+        self.painter.change_images(&self.target, pictures, |_| false).map_err(|error| error.message())?;
         // Every widget its own, so that they can't reach each other.
         let name = &origin.private_name();
         self.save();
@@ -680,13 +683,24 @@ impl Card {
             }
             match what {
                 What::Blocked(_) => {}
-                What::Data(name, data) => {
+                What::From(name, Arrival::Data(data, more)) => {
                     let source = self.sources.iter_mut().find(|source| source.name == name);
-                    if source.is_some_and(Source::arrived) {
+                    // It's only asked again when its images are there too.
+                    if source.is_some_and(|source| if more { !source.is_old() } else { source.arrived() }) {
                         self.changes.push(name.clone());
                         store(&mut self.data, &name, data);
                         self.update();
                     }
+                }
+                What::From(name, Arrival::Images(images)) => {
+                    let Some(source) = self.sources.iter_mut().find(|source| source.name == name) else { continue };
+                    source.images = images.known;
+                    if source.has_images_after() {
+                        source.arrived();
+                    }
+                    let known: Vec<&String> = self.sources.iter().flat_map(|source| &source.images).map(|(name, _)| name).collect();
+                    let _ = self.painter.change_web_images(&self.target, images.new, |name| known.iter().any(|known| *known == name));
+                    self.draw();
                 }
                 What::View(answer) => {
                     if let Some(worker) = &mut self.worker {

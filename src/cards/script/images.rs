@@ -1,15 +1,27 @@
-//! The images in the package of a widget. They come from others, so they're read by code that
-//! can't be broken into, and not by that of Windows.
+//! The images of a widget, from its package and from the web. They come from others, so they're
+//! read by code that can't be broken into, and not by that of Windows.
 
 use super::super::value::Value;
+use crate::start::catalog::sha256;
 use png::{ColorType, Decoder, Limits, Transformations};
 use std::io::Cursor;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 use windows::Win32::Security::Cryptography::{CRYPT_STRING_BASE64, CryptStringToBinaryW};
 use windows::core::HSTRING;
 
 /// Of all of them together. The compiler has the same limits.
 const MOST_PIXELS: usize = 4_000_000;
+/// Of one from the web, before it's made smaller.
+const MOST_PIXELS_WEB: usize = 10_000_000;
+/// Wider than any widget, also on a screen with a high resolution.
+const LONGEST_SIDE_WEB: u32 = 1024;
 const LONGEST_SIDE: u32 = 4096;
+
+/// Before the names of those from the web.
+pub const WEB: &str = "web:";
 
 /// Ready to draw: blue, green, red and alpha, already multiplied by that.
 pub struct Picture {
@@ -17,6 +29,16 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// What a script has instead of the image itself.
+pub fn for_script(name: &str) -> Value {
+    Value::object([("image", Value::Text(name.into()))])
+}
+
+/// For one that isn't in the package, from what's unique about it.
+pub fn web_name(unique: &str) -> String {
+    format!("{WEB}{}", sha256(unique.as_bytes()).unwrap_or_default())
 }
 
 /// From the `images` of a `widget.json`, which has them as base64 by their name.
@@ -44,32 +66,137 @@ fn bytes(base64: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Takes its pixels from what's `left`, before it uses any memory for them.
-fn decode(name: &str, png: &[u8], left: &mut usize) -> Option<Picture> {
-    let mut decoder = Decoder::new_with_limits(Cursor::new(png), Limits { bytes: 8 * MOST_PIXELS });
+/// The longest side that each of so many images of one reply gets, so that all of them
+/// together are never more than those of a package.
+pub fn side_for(count: usize) -> u32 {
+    ((MOST_PIXELS as f64 / count.max(1) as f64).sqrt() as u32).min(LONGEST_SIDE_WEB)
+}
+
+/// One from the web, made smaller if it's larger than `side`.
+pub fn from_web(name: &str, bytes: &[u8], side: u32) -> Option<Picture> {
+    decode(name, bytes, &mut MOST_PIXELS_WEB.clone()).map(|picture| shrink(picture, side))
+}
+
+/// Every pixel becomes the average of a square of them.
+fn shrink(picture: Picture, side: u32) -> Picture {
+    let by = picture.width.max(picture.height).div_ceil(side);
+    if by < 2 {
+        return picture;
+    }
+    let (width, height) = (picture.width.div_ceil(by), picture.height.div_ceil(by));
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for (top, left) in (0..height).flat_map(|y| (0..width).map(move |x| (y * by, x * by))) {
+        let (bottom, right) = ((top + by).min(picture.height), (left + by).min(picture.width));
+        let mut sums = [0u32; 4];
+        for y in top..bottom {
+            let row = (y * picture.width) as usize * 4;
+            for pixel in picture.pixels[row + left as usize * 4..row + right as usize * 4].as_chunks::<4>().0 {
+                sums.iter_mut().zip(pixel).for_each(|(sum, part)| *sum += *part as u32);
+            }
+        }
+        let count = (bottom - top) * (right - left);
+        pixels.extend(sums.map(|sum| ((sum + count / 2) / count) as u8));
+    }
+    Picture { width, height, pixels, ..picture }
+}
+
+/// Takes its pixels from what's `left`, before it uses any memory for them. Of something that
+/// moves, it's the first image.
+fn decode(name: &str, bytes: &[u8], left: &mut usize) -> Option<Picture> {
+    let read = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => png,
+        [0xff, 0xd8, ..] => jpeg,
+        [b'G', b'I', b'F', ..] => gif,
+        [b'R', b'I', b'F', b'F', ..] => webp,
+        _ => return None,
+    };
+    let (width, height, mut pixels) = read(bytes, &mut |width, height| {
+        let is_fine = (1..=LONGEST_SIDE).contains(&width) && (1..=LONGEST_SIDE).contains(&height);
+        *left = is_fine.then(|| left.checked_sub(width as usize * height as usize))??;
+        Some(())
+    })?;
+    if pixels.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let part = |color: u8| ((color as u32 * pixel[3] as u32 + 127) / 255) as u8;
+        let ready = [part(pixel[2]), part(pixel[1]), part(pixel[0]), pixel[3]];
+        pixel.copy_from_slice(&ready);
+    }
+    Some(Picture { name: name.into(), width, height, pixels })
+}
+
+/// The size, and red, green, blue and alpha.
+type Raw = (u32, u32, Vec<u8>);
+/// Called with the size before there's memory for it.
+type Allow<'a> = &'a mut dyn FnMut(u32, u32) -> Option<()>;
+/// For what a decoder needs besides that.
+const MOST_MEMORY: usize = 8 * MOST_PIXELS_WEB;
+
+fn with_alpha(rgb: &[u8]) -> Vec<u8> {
+    rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+}
+
+fn png(bytes: &[u8], allow: Allow) -> Option<Raw> {
+    let mut decoder = Decoder::new_with_limits(Cursor::new(bytes), Limits { bytes: MOST_MEMORY });
     decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
     let mut reader = decoder.read_info().ok()?;
     let (width, height) = (reader.info().width, reader.info().height);
-    if width > LONGEST_SIDE || height > LONGEST_SIDE {
-        return None;
-    }
-    *left = left.checked_sub(width as usize * height as usize)?;
+    allow(width, height)?;
     let mut data = vec![0; reader.output_buffer_size()?];
     let frame = reader.next_frame(&mut data).ok()?;
     if (frame.width, frame.height) != (width, height) {
         return None;
     }
     data.truncate(frame.buffer_size());
-    let ready = |red: u8, green: u8, blue: u8, alpha: u8| {
-        let part = |color: u8| ((color as u32 * alpha as u32 + 127) / 255) as u8;
-        [part(blue), part(green), part(red), alpha]
-    };
-    let pixels = match frame.color_type {
-        ColorType::Rgba => data.chunks_exact(4).flat_map(|p| ready(p[0], p[1], p[2], p[3])).collect(),
-        ColorType::GrayscaleAlpha => data.chunks_exact(2).flat_map(|p| ready(p[0], p[0], p[0], p[1])).collect(),
-        _ => return None,
-    };
-    Some(Picture { name: name.into(), width, height, pixels })
+    match frame.color_type {
+        ColorType::Rgba => Some((width, height, data)),
+        ColorType::GrayscaleAlpha => {
+            Some((width, height, data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()))
+        }
+        _ => None,
+    }
+}
+
+fn jpeg(bytes: &[u8], allow: Allow) -> Option<Raw> {
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    let (width, height) = (width as u32, height as u32);
+    allow(width, height)?;
+    Some((width, height, with_alpha(&decoder.decode().ok()?)))
+}
+
+fn gif(bytes: &[u8], allow: Allow) -> Option<Raw> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    options.set_memory_limit(gif::MemoryLimit::Bytes((MOST_MEMORY as u64).try_into().ok()?));
+    let mut decoder = options.read_info(bytes).ok()?;
+    let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+    allow(width as u32, height as u32)?;
+    let mut pixels = vec![0; width * height * 4];
+    // It can be only a part of the whole.
+    let frame = decoder.read_next_frame().ok()??;
+    let (left, top, wide) = (frame.left as usize, frame.top as usize, frame.width as usize);
+    if wide == 0 || left + wide > width || top + frame.height as usize > height {
+        return None;
+    }
+    for (y, row) in frame.buffer.chunks_exact(wide * 4).enumerate() {
+        let at = ((top + y) * width + left) * 4;
+        pixels[at..at + row.len()].copy_from_slice(row);
+    }
+    Some((width as u32, height as u32, pixels))
+}
+
+fn webp(bytes: &[u8], allow: Allow) -> Option<Raw> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    allow(width, height)?;
+    decoder.set_memory_limit(MOST_MEMORY);
+    let mut data = vec![0; decoder.output_buffer_size()?];
+    decoder.read_image(&mut data).ok()?;
+    Some((width, height, if decoder.has_alpha() { data } else { with_alpha(&data) }))
 }
 
 #[cfg(test)]
@@ -94,6 +221,45 @@ mod tests {
         for cut in 0..whole.len() - 12 {
             assert!(read(&whole[..cut]).is_none(), "{cut}");
         }
+    }
+
+    /// Each is 16 by 8 and red, other than the grey one.
+    #[test]
+    fn reads_other_formats() {
+        for (kind, base64) in [
+            ("jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+iiivxw/ts//2Q=="),
+            ("progressive jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wgARCAAIABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAVAQEBAAAAAAAAAAAAAAAAAAAGB//aAAwDAQACEAMQAAABhwNtv//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAQUCP//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEABj8CP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8hP//aAAwDAQACAAMAAAAQD//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Qf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Qf//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8QP//Z"),
+            ("grey jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/wAALCAAIABABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APD6K//Z"),
+            ("gif", "R0lGODdhEAAIAIEAAMgoFAAAAAAAAAAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7"),
+            ("webp", "UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoQAAgAAMASJaACdLoB+AAETAAA/vgEP/9nd+nd+nd/gY//b4f7jy/b4f/t2QAA"),
+            ("lossless webp", "UklGRh4AAABXRUJQVlA4TBEAAAAvD8ABAAdQlCKXov+BiOh/AAA="),
+        ] {
+            let bytes = bytes(base64).unwrap();
+            let picture = decode("a", &bytes, &mut MOST_PIXELS.clone()).unwrap_or_else(|| panic!("{kind}"));
+            assert_eq!((picture.width, picture.height, picture.pixels.len()), (16, 8, 16 * 8 * 4), "{kind}");
+            let expected = if kind == "grey jpeg" { [86, 86, 86, 255] } else { [20, 40, 200, 255] };
+            let is_near = |(one, other): (&u8, u8)| one.abs_diff(other) < 12;
+            assert!(picture.pixels[..4].iter().zip(expected).all(is_near), "{kind}: {:?}", &picture.pixels[..4]);
+            assert!(decode("a", &bytes, &mut 100).is_none(), "{kind} has more pixels than that");
+            for cut in 0..bytes.len() {
+                let _ = decode("a", &bytes[..cut], &mut MOST_PIXELS.clone()); // which may not end the app
+            }
+        }
+        let clear = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAEAcQ/Y8CBiKi/wEA";
+        assert_eq!(decode("a", &bytes(clear).unwrap(), &mut MOST_PIXELS.clone()).unwrap().pixels[..4], [0, 0, 128, 128]);
+        assert!(decode("a", b"<svg/>", &mut MOST_PIXELS.clone()).is_none());
+    }
+
+    #[test]
+    fn large_ones_from_the_web_get_smaller() {
+        let data: Vec<u8> = (0..5).flat_map(|_| [0, 0, 100, 100, 50]).collect();
+        let large = png(ColorType::Grayscale, 5, 5, &data);
+        let small = from_web("a", &large, 3).unwrap();
+        assert_eq!((small.width, small.height), (3, 3));
+        let row: Vec<u8> = small.pixels.chunks(4).take(3).map(|pixel| pixel[0]).collect();
+        assert_eq!(row, [0, 100, 50]);
+        assert_eq!(from_web("a", &large, 5).unwrap().width, 5);
+        assert!([1, 4, 20].iter().all(|count| side_for(*count).pow(2) as usize * count <= MOST_PIXELS + 200_000));
     }
 
     #[test]

@@ -33,6 +33,8 @@ const FORMAT: f64 = 1.0;
 /// With the images in it.
 const LARGEST_MANIFEST: usize = 1 << 20;
 pub const MOST_NEEDS: usize = 32;
+/// Each can take some memory.
+const MOST_WITH_IMAGES: usize = 4;
 
 /// Something that a widget needs.
 pub enum Need {
@@ -64,7 +66,7 @@ impl Need {
                 let newest = Newest::new(path(false)?, shape()?, json.get("by").text(), days)?;
                 (Self::Newest(newest.into()), 5.0)
             }
-            "http.get" => (Self::Web(Request::read(json)?), 5.0),
+            "http.get" | "http.image" => (Self::Web(Request::read(json)?), 5.0),
             other => return Err(format!("This version of Driftglass doesn’t have “{other}”.")),
         };
         let every = json.get("every").number().unwrap_or(60.0).clamp(fastest, 86_400.0);
@@ -74,7 +76,7 @@ impl Need {
     /// Whether the script gets it with a `state`, because it can take a while or fail.
     pub fn can_fail(json: &Value) -> bool {
         let kind = json.get("type").text();
-        kind.starts_with("files.") || kind == "http.get"
+        kind.starts_with("files.") || kind.starts_with("http.")
     }
 
     /// Whether it's data that has to be fetched, and not a setting, storage or an action.
@@ -87,17 +89,22 @@ impl Need {
 /// Finds mistakes in what `Need::read` and the settings don't look at.
 pub fn check(needs: &Value) -> Result<(), String> {
     let Value::Object(needs) = needs else { return Err("The widget doesn’t say what it needs.".into()) };
+    let is_web = |need: &Value| need.get("type").text().starts_with("http.");
+    let with_images = needs.iter().filter(|(_, need)| is_web(need) && Request::read(need).is_ok_and(|request| request.has_images()));
+    if with_images.count() > MOST_WITH_IMAGES {
+        return Err(format!("At most {MOST_WITH_IMAGES} needs can have images from the web."));
+    }
     for (name, need) in needs {
         match need.get("type").text() {
             "link" => drop(Address::read(need.get("address").text())?),
             "links" => {
                 let site = need.get("site").text();
                 // Only the site, because a path would look like a limit that isn't there.
-                if Address::read(site)?.text().matches('/').count() > 2 || site.contains(['?', '#']) {
+                if !Address::read(site)?.is_site() {
                     return Err(format!("“{name}” has to be a site, such as https://example.com"));
                 }
             }
-            "http.get" => {
+            "http.get" | "http.image" => {
                 let setting = |hole: &String| {
                     needs.iter().any(|(other, need)| other == hole && need.get("type").text().starts_with("setting."))
                 };

@@ -1,6 +1,7 @@
 //! The data that a card asks for, in its `driftglass` part.
 
 use super::script::saved::Saved;
+use super::script::web::{Got, Images};
 use super::script::{self, Need, files, shape};
 use super::value::Value;
 use crate::http;
@@ -23,6 +24,15 @@ pub struct Source {
     /// When it was last asked for, and whether the settings changed since.
     asked: Option<Instant>,
     is_old: bool,
+    /// Those from the web that are there now, with their longest side.
+    pub images: Vec<(String, u32)>,
+}
+
+/// From another thread.
+pub enum Arrival {
+    /// And whether there are images after it.
+    Data(Value, bool),
+    Images(Images),
 }
 
 enum From {
@@ -58,7 +68,7 @@ pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String
         // At most a day, which also keeps it within what a `Duration` can be.
         let every = source.get("every").number().unwrap_or(60.0).clamp(fastest, 86_400.0);
         let every = Duration::from_secs_f64(every);
-        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false })
+        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false, images: Vec::new() })
     };
     sources.iter().map(read).collect()
 }
@@ -71,7 +81,7 @@ pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
         let (need, every) = Need::read(need).map_err(|error| format!("“{name}”: {error}"))?;
         let system = matches!(need, Need::Cpu | Need::Memory | Need::Disks).then(|| Box::new(System::new()));
         let from = From::Need(Arc::new(Mutex::new(need)), system);
-        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false })
+        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false, images: Vec::new() })
     };
     if needs.len() > script::MOST_NEEDS {
         return Err("The widget needs too many things.".into());
@@ -82,7 +92,7 @@ pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
 impl Source {
     /// Gets new data if it's time: right away, or later through `send` from another thread.
     /// `saved` is what a widget with a script has in its settings.
-    pub fn refresh(&mut self, saved: Option<&Saved>, send: impl FnOnce(Value) + Send + 'static) -> Option<Value> {
+    pub fn refresh(&mut self, saved: Option<&Saved>, send: impl Fn(Arrival) + Send + 'static) -> Option<Value> {
         // Frames aren't exactly as long, and one that's a little early still counts.
         let early = if self.is_fast() { self.every / 4 } else { Duration::ZERO };
         let now = Instant::now();
@@ -97,7 +107,7 @@ impl Source {
             From::Web(url) => {
                 self.due = None;
                 let url = url.clone();
-                std::thread::spawn(move || send(data(http::get_data(&url).map_err(|error| error.message()))));
+                std::thread::spawn(move || send(Arrival::Data(data(http::get_data(&url).map_err(|error| error.message())), false)));
                 None
             }
             From::Provider(extension, provider) => {
@@ -105,7 +115,7 @@ impl Source {
                 let (extension, provider) = (extension.clone(), provider.clone());
                 // Looked up again each time, because it may have been turned off or updated.
                 let get = move || extensions::provider(&extension, &provider)?.data();
-                std::thread::spawn(move || send(data(get())));
+                std::thread::spawn(move || send(Arrival::Data(data(get()), false)));
                 None
             }
             From::Need(need, system) => {
@@ -121,24 +131,39 @@ impl Source {
                     ])),
                     Need::Disks => Some(field("disks")),
                     Need::Json(..) | Need::Newest(_) => None,
-                    Need::Web(request) => match saved.ok_or(String::new()).and_then(|saved| request.filled(saved)) {
+                    Need::Web(request) => {
+                        let images_after = request.images_after();
+                        match saved.ok_or(String::new()).and_then(|saved| request.filled(saved)) {
                         Ok(request) => {
                             (self.due, self.asked, self.is_old) = (None, Some(Instant::now()), false);
-                            std::thread::spawn(move || send(script::state(request.get())));
+                            let known = self.images.clone();
+                            std::thread::spawn(move || {
+                                request.get(&known, |got| {
+                                    send(match got {
+                                        Got::Data(data) => {
+                                            let more = images_after && data.is_ok();
+                                            Arrival::Data(script::state(data), more)
+                                        }
+                                        Got::Images(images) => Arrival::Images(images),
+                                    })
+                                })
+                            });
                             return None;
                         }
                         Err(error) => Some(script::state(Err(error))),
-                    },
+                        }
+                    }
                 };
                 self.due = now.is_some().then_some(next);
                 if now.is_none() {
                     let need = need.clone();
                     std::thread::spawn(move || {
-                        send(script::state(match &mut *need.lock().unwrap() {
+                        let data = script::state(match &mut *need.lock().unwrap() {
                             Need::Json(pattern, shape) => files::json(pattern, shape, &files::folders),
                             Need::Newest(newest) => newest.find(&files::folders),
                             _ => Err("That isn’t in a file.".into()),
-                        }))
+                        });
+                        send(Arrival::Data(data, false))
                     });
                 }
                 now
@@ -169,6 +194,15 @@ impl Source {
     /// Of a clock for something that moves.
     pub fn is_fast(&self) -> bool {
         self.every < Duration::from_secs(1)
+    }
+
+    pub fn has_images_after(&self) -> bool {
+        matches!(&self.from, From::Need(need, _) if need.try_lock().is_ok_and(|need| matches!(&*need, Need::Web(request) if request.images_after())))
+    }
+
+    /// Whether what arrives now was asked for with other settings.
+    pub fn is_old(&self) -> bool {
+        self.is_old
     }
 
     /// Whether what arrived is still wanted.

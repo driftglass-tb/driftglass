@@ -2,7 +2,7 @@
 
 use super::card::{Action, Align, Canvas, Color, Element, Input, Kind, Text, Width};
 use super::drawing::{self, Paint};
-use super::script::images::Picture;
+use super::script::images::{Picture, WEB};
 use crate::accent::Accent;
 use crate::canvas::{TEXT, Target, grey, inset, rect};
 use crate::start::field::Field;
@@ -22,7 +22,8 @@ const GRAPH_HEIGHT: f32 = 52.0;
 const GRAPH_VALUES: usize = 60;
 
 /// The bar, with the space next to it.
-const SCROLL_BAR: f32 = 10.0;
+pub const SCROLL_BAR: f32 = 10.0;
+const SHORTEST_BAR: f32 = 16.0;
 const LOWEST_SCROLL: f32 = 20.0;
 
 const CONTROL_HEIGHT: f32 = 32.0;
@@ -71,6 +72,15 @@ impl Placed {
 
     pub fn scroll(&self) -> Option<&Scroll> {
         if let Shape::Scroll(scroll) = &self.shape { Some(scroll) } else { None }
+    }
+}
+
+impl Scroll {
+    /// Where the bar is in `area`, from its top, and how long it is.
+    pub fn bar(&self, area: &D2D_RECT_F) -> (f32, f32) {
+        let shown = area.bottom - area.top;
+        let length = (shown * shown / (shown + self.hidden)).max(SHORTEST_BAR).min(shown);
+        ((shown - length) * self.offset / self.hidden, length)
     }
 }
 
@@ -141,12 +151,17 @@ impl Painter {
         Ok(Self { factory, write, accent: Accent::load(), images: HashMap::new(), lowest: f32::MAX })
     }
 
-    /// In place of the ones that it had.
-    pub fn set_images(&mut self, target: &Target, pictures: Vec<Picture>) -> Result<()> {
-        self.images.clear();
+    /// The same, but only for those from the web.
+    pub fn change_web_images(&mut self, target: &Target, new: Vec<Picture>, keeps: impl Fn(&str) -> bool) -> Result<()> {
+        self.change_images(target, new, |name| !name.starts_with(WEB) || keeps(name))
+    }
+
+    /// Adds those, and leaves out what it doesn't keep.
+    pub fn change_images(&mut self, target: &Target, new: Vec<Picture>, keeps: impl Fn(&str) -> bool) -> Result<()> {
+        self.images.retain(|name, _| keeps(name));
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
         let about = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
-        for Picture { name, width, height, pixels } in pictures {
+        for Picture { name, width, height, pixels } in new {
             let size = D2D_SIZE_U { width, height };
             let image = unsafe { target.render.CreateBitmap(size, Some(pixels.as_ptr().cast()), width * 4, &about) }?;
             self.images.insert(name, image);
@@ -458,11 +473,10 @@ impl Painter {
                         unsafe { target.render.DrawBitmap(image, Some(area), 1.0, mode, None) };
                     }
                 }
-                Shape::Scroll(Scroll { hidden, offset, .. }) if *hidden > 0.0 => {
-                    let shown = area.bottom - area.top;
-                    let length = (shown * shown / (shown + hidden)).max(16.0);
-                    let top = area.top + (shown - length) * offset / hidden;
-                    target.fill(rect(area.right - 4.0, top, area.right, top + length), 2.0, &grey(1.0, 0.3));
+                Shape::Scroll(scroll) if scroll.hidden > 0.0 => {
+                    let (top, length) = scroll.bar(area);
+                    let bar = rect(area.right - 4.0, area.top + top, area.right, area.top + top + length);
+                    target.fill(bar, 2.0, &grey(1.0, 0.3));
                 }
                 Shape::Scroll(_) => {}
             }

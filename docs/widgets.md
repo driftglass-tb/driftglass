@@ -3,7 +3,7 @@
 A widget is written in TypeScript. It says what it needs, gets exactly that, and says what to show.
 Driftglass does the rest: getting the data, drawing, and the window.
 
-This needs Driftglass 0.7.0 or newer. Why it works this way is in [the design](widget-platform.md).
+This needs Driftglass 0.7.0 or newer, and a version after that for images from the web and those that aren't `.png`. Why it works this way is in [the design](widget-platform.md).
 
 ## Start
 
@@ -94,6 +94,7 @@ hyphens, and can't change later, because settings and what's stored belong to it
 | `system.cpu()`, `system.memory()` | `now` and `history`, from 0 to 1. Memory also has a `text` |
 | `system.disks()` | A list with `name`, and `used`, `free` and `total` bytes |
 | `http.get(address, shape)` | Data from the web |
+| `http.image(address)` | An image that's always at the same address, such as that of a webcam |
 | `files.json(path, shape)` | Data from a file with JSON |
 | `files.newest(path, shape, { by, days })` | The newest record from files with JSON on each line |
 | `setting.text(title, { default })`, `.number`, `.toggle` | What someone filled in. They right-click the widget for that |
@@ -111,7 +112,7 @@ hyphens, and can't change later, because settings and what's stored belong to it
   It works in `headers` too. Web data and files are fetched every 60 seconds, or `every`, but never faster than 5.
 - **Paths** start with `{home}`, `{appdata}` or `{localappdata}`, and have `/` between folders. For `files.newest`
   they can have `{year}`, `{month}` and `{day}`, and a `*` in the name of the file, after at least one folder.
-- **Not possible:** sending data, showing images from the web, `http://`, this PC or the local network, starting programs, writing files.
+- **Not possible:** sending data, `http://`, this PC or the local network, starting programs, writing files.
 
 ## Shapes
 
@@ -120,6 +121,18 @@ A shape says which fields you want. You only get those, with the right types. If
 `string`, `number`, `boolean`, `percent` (from 0 to 100), `time` (you get milliseconds), `literal("a")`,
 `maybe(shape)` (`null` if it's missing), `listOf(shape)`, `object({ name: shape })`, `either(shape, shape)`. For more
 than two, put one `either` in another.
+
+`imageAt(site)` is for an image that a reply from the web has the address of. It only works in an `http.get`:
+
+```ts
+const Album = object({ title: string, cover: imageAt("https://covers.example.com") });
+const Weather = object({ icon: imageAt("https://openweathermap.org/img/wn/{}@2x.png") });
+```
+
+The first is for whole addresses, which have to be on that site. In the second, what's in the reply goes in the `{}`. You
+get something for `image(…)`. All of them are fetched, up to 20 for each reply, and those that can't be shown are left
+out. At most 4 needs can have images. They can be 1 MB each, and are made smaller if they're more than 1024 pixels wide or high,
+or less than that if there are more than 3.
 
 Data from the web and files can be on its way, or have failed. `show(data, view)` shows that, and calls `view`
 once it's there. After a change of the settings in an address, it's loading again. Or look at `data.state` yourself: `"loading"`, `"failed"` with an `error`, or `"ready"` with a `value`.
@@ -134,15 +147,16 @@ once it's there. After a change of the settings in an address, it's loading agai
 | `bar(value, { max, color })`, `graph(values, { color })` | |
 | `button(label, does, { primary, wide })` | `does` is a function, or comes from `link`, `links` or `copy` |
 | `input(name, { value, hint, onChange, onEnter })` | One line of text |
-| `image(source, { width, align })` | A `.png` file of yours. As large as it is, without a `width` |
+| `image(source, { width, align })` | A file of yours, or one from the web. As large as it is, without a `width` |
 | `scroll(name, { height }, …)` | Under each other, and it scrolls if that's higher than `height` |
 | `canvas({ width, height, onPress, onMove, onKey }, draw)` | For drawing anything |
 
 All of them can have a `gap` above. `null` and `false` are left out, so `isLate && text("Late")` works. `timeOf(ms)`
 and `dateOf(ms)` are texts in the user's own format.
 
-Images are next to `widget.ts`, and become part of the widget. They look best at twice the size that they're shown
-at. All of them together can be 500 KB, and 4 million pixels.
+Images of your own are next to `widget.ts`, and become part of the widget. They look best at twice the size that they're shown
+at. They can be `.png`, `.jpg`, `.webp` or `.gif`, which doesn't move. All of them together can be 500 KB, and 4 million
+pixels. A photo that's only turned by what its camera wrote in it, is shown without that.
 
 ```ts
 import sun from "./images/sun.png";

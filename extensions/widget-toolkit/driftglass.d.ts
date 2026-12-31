@@ -20,6 +20,11 @@ declare module "driftglass" {
   export function object<const F extends { readonly [name: string]: Shape<any> }>(
     fields: F,
   ): Shape<{ readonly [K in keyof F]: Of<F[K]> }>;
+  /**
+   * An image from the web, only in an `http.get`. The data has its address, which has to be on this site, or what goes
+   * in the `{}`: `imageAt("https://example.com/icons/{}.png")`. What can't be shown is left out.
+   */
+  export function imageAt(address: `https://${string}`): Shape<Image>;
   /** The first one that fits. */
   export function either<A, B>(one: Shape<A>, other: Shape<B>): Shape<A | B>;
 
@@ -73,6 +78,11 @@ declare module "driftglass" {
       shape: Shape<T>,
       options?: Every & { readonly headers?: { readonly [name: string]: string } },
     ): Need<Data<T>>;
+    /** An image that's always at the same address, such as that of a webcam. The address and headers are as above. */
+    image(
+      address: `https://${string}`,
+      options?: Every & { readonly headers?: { readonly [name: string]: string } },
+    ): Need<Data<Image>>;
   };
   export const setting: {
     text(title: string, options?: { readonly default?: string }): Need<string>;
@@ -128,7 +138,7 @@ declare module "driftglass" {
   /** Values from 0 to 1, the newest last. */
   export function graph(values: readonly number[], style?: Placed & { readonly color?: Color }): Element;
 
-  /** From `import sun from "./sun.png"`. */
+  /** From `import sun from "./sun.png"`, or from the web. */
   export interface Image { readonly " image": true }
   /** As large as it is, or `width` wide. */
   export function image(source: Image, style?: Placed & { readonly width?: number; readonly align?: "left" | "center" | "right" }): Element;
@@ -218,8 +228,28 @@ declare module "driftglass" {
   }): unknown;
 }
 
-/** An image next to `widget.ts`, which becomes part of the widget. */
+/** Images next to `widget.ts`, which become part of the widget. */
 declare module "*.png" {
+  import type { Image } from "driftglass";
+  const image: Image;
+  export default image;
+}
+declare module "*.jpg" {
+  import type { Image } from "driftglass";
+  const image: Image;
+  export default image;
+}
+declare module "*.jpeg" {
+  import type { Image } from "driftglass";
+  const image: Image;
+  export default image;
+}
+declare module "*.webp" {
+  import type { Image } from "driftglass";
+  const image: Image;
+  export default image;
+}
+declare module "*.gif" {
   import type { Image } from "driftglass";
   const image: Image;
   export default image;
