@@ -7,7 +7,10 @@ const Weather = object({
 });
 
 export default widget({
+  id: "weather",
   title: "Weather",
+  description: "The weather in your city, from openweathermap.org",
+  version: "1.0",
   size: "small",
   needs: {
     city: setting.text("City", { default: "Amsterdam" }),
@@ -17,7 +20,7 @@ export default widget({
     more: link("https://openweathermap.org/"),
   },
   view: ({ weather, unit, more }) => {
-    const degrees = (value) => `${Math.round(value)}°${unit === "metric" ? "C" : "F"}`;
+    const degrees = (value: number) => `${Math.round(value)}°${unit === "metric" ? "C" : "F"}`;
     return column(
       show(weather, ({ name, weather: [now], main }) => [
         title(name),

@@ -160,7 +160,7 @@ mod tests {
 
     const WIDGETS: [&str; 4] = ["usage", "clock", "weather", "snake"];
     fn folder(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("widgets").join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("widgets").join(name).join("build")
     }
     fn usage() -> Package {
         Package::read(&folder("usage")).unwrap()
@@ -169,22 +169,15 @@ mod tests {
         format!(r#"{{"data":{data},"events":{events}}}"#)
     }
 
-    /// Until there's a compiler that takes them from the script. `UPDATE_WIDGETS=1` writes them.
+    /// The compiler reads them from the source, and `library.js` makes the same when it's run.
     #[test]
     fn the_widgets_say_what_they_need() {
         for name in WIDGETS {
-            let Package { mut manifest, script } = Package::read(&folder(name)).unwrap();
-            let script = script.replace("export default widget(", "const it = widget(")
+            let Package { manifest, script } = Package::read(&folder(name)).unwrap();
+            let script = script.replace("export default load(", "const it = load(")
                 + "export default { view: () => ({ type: 'needs', needs: it.needs }) };";
             let answer = worker::tests::answers(&script, &[&request("{}", "[]")]).unwrap().remove(0);
             let needs = answer.get("view").list()[0].get("needs");
-            if std::env::var_os("UPDATE_WIDGETS").is_some()
-                && let Value::Object(fields) = &mut manifest
-            {
-                fields.retain(|(name, _)| name != "needs");
-                fields.push(("needs".into(), needs.clone()));
-                std::fs::write(folder(name).join(MANIFEST), manifest.json()).unwrap();
-            }
             assert_eq!(needs, manifest.get("needs"), "{name}");
             assert!(sources::read_needs(needs).is_ok(), "{name}");
             assert!(saved::Saved::load("test", needs).is_ok(), "{name}");

@@ -133,5 +133,9 @@
       "days": 14,
       "every": 30
     }
+  },
+  "compiler": "1.0",
+  "files": {
+    "widget.js": "fb98df807f966ea1e1d7cb5cfc3492e786be3130c02faea214c578b7ab8274d8"
   }
 }

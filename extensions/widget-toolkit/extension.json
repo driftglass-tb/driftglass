@@ -1,0 +1,10 @@
+{
+  "name": "Widget toolkit",
+  "description": "Make your own widgets in TypeScript. Needs Node.js 22 or newer, and downloads TypeScript from npmjs.org when you first use it",
+  "version": "1.0",
+  "author": "Driftglass",
+  "icon": "E90F",
+  "commands": [
+    { "title": "Make a widget", "keyword": "widget", "words": "develop new create toolkit typescript build try", "run": "node.exe", "arguments": ["toolkit.mjs", "list"], "results": true }
+  ]
+}

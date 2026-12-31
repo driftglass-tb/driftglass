@@ -1,5 +1,5 @@
 import {
-  bar, box, clock, column, dateOf, either, files, fill, literal, maybe, number, object, percent, row, show, text, time,
+  type Element, type Item, bar, box, clock, column, dateOf, either, files, fill, literal, maybe, number, object, percent, row, show, text, time,
   timeOf, title, widget,
 } from "driftglass";
 
@@ -26,17 +26,17 @@ const Session = object({
 const HOUR = 3_600_000;
 
 /** One of the two limits. Once it has reset, the old percentage says nothing. */
-const limit = (name, used, resets, now) => {
+const limit = (name: string, used: number | undefined, resets: number | null, now: number): Element | null => {
   if (used === undefined || (resets !== null && resets <= now)) return null;
-  const when = resets !== null && `Resets ${resets - now < 20 * HOUR ? timeOf(resets) : dateOf(resets)}`;
+  const when = resets === null ? null : `Resets ${resets - now < 20 * HOUR ? timeOf(resets) : dateOf(resets)}`;
   return column(
     row(fill(text(name)), text(`${Math.round(used)}%`)),
     bar(used, { color: used >= 90 ? "attention" : used >= 70 ? "warning" : "accent", gap: "small" }),
-    when && text(when, { size: "small", subtle: true, gap: "small" }),
+    when !== null && text(when, { size: "small", subtle: true, gap: "small" }),
   );
 };
 
-const limits = (name, at, now, all) => {
+const limits = (name: string, at: number, now: number, all: readonly Item[]) => {
   const known = all.filter((item) => item !== null);
   return box(
     title(name),
@@ -46,7 +46,10 @@ const limits = (name, at, now, all) => {
 };
 
 export default widget({
+  id: "usage",
   title: "AI usage limits",
+  description: "How much of the limits of Claude Code and Codex is used",
+  version: "1.0",
   size: "wide",
   needs: {
     now: clock({ every: 30 }),
@@ -72,7 +75,7 @@ export default widget({
       codex,
       ({ timestamp, payload: { rate_limits: { primary, secondary } } }) => {
         // Which is which depends on how long they last. Older versions didn't say.
-        const lasts = (minutes, other) => {
+        const lasts = (minutes: number, other: typeof primary) => {
           const all = [primary, secondary].filter((item) => item !== null);
           const known = all.some((item) => item.window_minutes !== null);
           return known ? all.find((item) => item.window_minutes === minutes) : other;

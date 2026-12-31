@@ -2,6 +2,7 @@
   "format": 1,
   "id": "weather",
   "title": "Weather",
+  "description": "The weather in your city, from openweathermap.org",
   "version": "1.0",
   "size": "small",
   "needs": {
@@ -50,5 +51,9 @@
       "type": "link",
       "address": "https://openweathermap.org/"
     }
+  },
+  "compiler": "1.0",
+  "files": {
+    "widget.js": "35ac8251881e337773fe97b75ea89006f3a4fe4eeaf0846c19422393c64697a5"
   }
 }

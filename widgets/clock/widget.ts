@@ -1,9 +1,12 @@
-import { canvas, clock, setting, widget } from "driftglass";
+import { type Style, canvas, clock, setting, widget } from "driftglass";
 
 const TURN = 2 * Math.PI;
 
 export default widget({
+  id: "clock",
   title: "Clock",
+  description: "A clock with hands",
+  version: "1.0",
   size: "small",
   needs: {
     now: clock({ every: 1 }),
@@ -13,8 +16,8 @@ export default widget({
     const time = new Date(now);
     const [h, m, s] = [time.getHours(), time.getMinutes(), time.getSeconds()];
     return canvas({ width: 140, height: 140 }, (g) => {
-      const at = (part, length) => [70 + length * Math.sin(part * TURN), 70 - length * Math.cos(part * TURN)];
-      const hand = (part, length, style) => g.line(70, 70, ...at(part, length), style);
+      const at = (part: number, length: number): [number, number] => [70 + length * Math.sin(part * TURN), 70 - length * Math.cos(part * TURN)];
+      const hand = (part: number, length: number, style: Style) => g.line(70, 70, ...at(part, length), style);
       g.circle(70, 70, 68, { fill: "#ffffff12" });
       for (let hour = 0; hour < 12; hour++) {
         g.line(...at(hour / 12, 60), ...at(hour / 12, 64), { stroke: hour % 3 ? "subtle" : "text", width: 2 });
