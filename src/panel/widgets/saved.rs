@@ -62,6 +62,8 @@ pub struct Custom {
     pub config: Vec<(String, String)>,
     /// Of those from before. It's never run, but it's kept.
     pub html: Option<String>,
+    /// Everything as it was, also what we don't know.
+    pub json: Value,
 }
 
 impl Custom {
@@ -75,6 +77,7 @@ pub struct State {
     pub custom: Vec<Custom>,
     /// Those that can't be read, and everything around them.
     odd: Vec<Value>,
+    odd_custom: Vec<Value>,
     rest: Vec<(String, Value)>,
 }
 
@@ -125,24 +128,22 @@ pub fn read_custom(value: &Value) -> Option<Custom> {
         kind: kind.into(),
         config,
         html,
+        json: value.clone(),
     })
 }
 
-pub fn write_custom(custom: &Custom) -> Vec<(String, Value)> {
+pub fn write_custom(custom: &Custom) -> Value {
     let text = |text: &str| Value::Text(text.into());
-    let mut fields = vec![
-        ("id".to_string(), text(&custom.id)),
-        ("name".into(), text(&custom.name)),
-        ("size".into(), text(custom.size.id())),
-        ("kind".into(), text(&custom.kind)),
-    ];
-    if let Some(html) = &custom.html {
-        fields.push(("html".into(), text(html)));
-    } else {
-        let config = custom.config.iter().map(|(name, value)| (name.clone(), text(value)));
-        fields.push(("config".into(), Value::Object(config.collect())));
+    let mut json = custom.json.clone();
+    for (name, value) in [("id", &*custom.id), ("name", &custom.name), ("size", custom.size.id()), ("kind", &custom.kind)] {
+        set(&mut json, name, text(value));
     }
-    fields
+    // The code of one from before is still in there.
+    if custom.html.is_none() {
+        let config = custom.config.iter().map(|(name, value)| (name.clone(), text(value)));
+        set(&mut json, "config", Value::Object(config.collect()));
+    }
+    json
 }
 
 impl State {
@@ -163,6 +164,7 @@ impl State {
             widgets: widgets.map(|(kind, size)| Widget::new(kind, size)).to_vec(),
             custom: Vec::new(),
             odd: Vec::new(),
+            odd_custom: Vec::new(),
             rest: vec![("version".into(), Value::Number(1.0))],
         }
     }
@@ -170,9 +172,11 @@ impl State {
     pub fn read(json: &Value) -> Option<Self> {
         let (Value::List(widgets), Value::List(custom)) = (json.get("widgets"), json.get("custom")) else { return None };
         let Value::Object(fields) = json else { return None };
-        let rest = fields.iter().filter(|(name, _)| !["widgets", "custom", "odd"].contains(&name.as_str()));
+        let rest = fields.iter().filter(|(name, _)| !["widgets", "custom", "odd", "oddCustom"].contains(&name.as_str()));
         let odd = widgets.iter().filter(|value| read_widget(value).is_none());
+        let odd_custom = custom.iter().filter(|value| read_custom(value).is_none());
         Some(Self {
+            odd_custom: json.get("oddCustom").list().iter().chain(odd_custom).cloned().collect(),
             widgets: widgets.iter().filter_map(read_widget).collect(),
             custom: custom.iter().filter_map(read_custom).collect(),
             odd: json.get("odd").list().iter().chain(odd).cloned().collect(),
@@ -183,9 +187,12 @@ impl State {
     fn write(&self) -> Value {
         let mut fields = self.rest.clone();
         fields.push(("widgets".into(), Value::List(self.widgets.iter().map(write_widget).collect())));
-        fields.push(("custom".into(), Value::List(self.custom.iter().map(|one| Value::Object(write_custom(one))).collect())));
+        fields.push(("custom".into(), Value::List(self.custom.iter().map(write_custom).collect())));
         if !self.odd.is_empty() {
             fields.push(("odd".into(), Value::List(self.odd.clone())));
+        }
+        if !self.odd_custom.is_empty() {
+            fields.push(("oddCustom".into(), Value::List(self.odd_custom.clone())));
         }
         Value::Object(fields)
     }
@@ -210,7 +217,7 @@ mod tests {
         let before = r#"{"version":1,"widgets":[{"id":"a1","type":"todo","size":"small","data":{"items":[{"text":"Milk","done":true}]}},
             {"id":"b2","type":"custom:c3","size":"wide","data":{"saved":{"count":4}}},{"id":"odd","type":"x","size":"huge"}],
             "custom":[{"id":"c3","name":"Mine","size":"wide","kind":"code","html":"<b>hi</b>"},
-            {"id":"d4","name":"Trip","size":"small","kind":"countdown","config":{"date":"2027-08-01","text":"Holiday"}}]}"#;
+            {"id":"d4","name":"Trip","size":"small","kind":"countdown","config":{"date":"2027-08-01","text":"Holiday"},"color":"red"},7]}"#;
         let state = State::read(&Value::parse(before).unwrap()).unwrap();
         assert_eq!(state.widgets.len(), 2);
         assert_eq!(state.custom_of(&state.widgets[1]).unwrap().html.as_deref(), Some("<b>hi</b>"));
@@ -218,7 +225,8 @@ mod tests {
         let again = State::read(&Value::parse(&state.write().json()).unwrap()).unwrap();
         assert_eq!((&again.widgets, &again.custom), (&state.widgets, &state.custom));
         assert_eq!(again.odd, state.odd);
-        assert_eq!(again.odd.len(), 1);
+        assert_eq!((again.odd.len(), again.odd_custom.len()), (1, 1));
+        assert_eq!(again.write().get("custom").list()[1].get("color").text(), "red");
         assert_eq!(again.write().get("version").number(), Some(1.0));
         assert!(State::read(&Value::parse("{}").unwrap()).is_none());
     }

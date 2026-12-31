@@ -112,7 +112,7 @@ fn read_file(text: &str) -> Result<Custom, String> {
     if custom.name.is_empty() {
         custom.name = "Imported".into();
     }
-    Ok(Custom { id: String::new(), html: None, ..custom })
+    Ok(Custom { id: String::new(), html: None, json: Value::Null, ..custom })
 }
 
 /// A name for its file, and what's in it.
@@ -120,7 +120,9 @@ pub fn write_file(custom: &Custom) -> (String, String) {
     let is_fine = |c: &char| c.is_alphanumeric() || " _-".contains(*c);
     let name: String = custom.name.chars().filter(is_fine).collect();
     let mut fields = vec![("taskbarWidget".to_string(), Value::Number(1.0))];
-    fields.extend(write_custom(custom).into_iter().filter(|(name, _)| name != "id"));
+    if let Value::Object(own) = write_custom(custom) {
+        fields.extend(own.into_iter().filter(|(name, _)| name != "id"));
+    }
     (format!("{}.widget.json", name.trim()), Value::Object(fields).json())
 }
 
@@ -144,6 +146,7 @@ impl Panel {
             kind: KINDS[0].id.into(),
             config: Vec::new(),
             html: None,
+            json: Value::Null,
         });
         let today = Day::today().parts();
         let month = Day::parse(custom.get("date")).map_or(0, |day| {
@@ -342,7 +345,7 @@ mod tests {
     #[test]
     fn shares_widgets_as_files() {
         let config = vec![("url".into(), "https://a.example/x".into()), ("path".into(), "a.b".into())];
-        let own = Custom { id: "1".into(), name: "My: value!".into(), size: Size::Wide, kind: "value".into(), config, html: None };
+        let own = Custom { id: "1".into(), name: "My: value!".into(), size: Size::Wide, kind: "value".into(), config, html: None, json: Value::Null };
         let (name, text) = write_file(&own);
         assert_eq!(name, "My value.widget.json");
         assert_eq!(read_file(&text).unwrap(), Custom { id: String::new(), ..own });
@@ -361,6 +364,7 @@ mod tests {
             kind: kind.into(),
             config: vec![(field.into(), value.into())],
             html: None,
+            json: Value::Null,
         };
         assert!(check(&with("links", "links", "A, https://a.example\nhttp://b.example")).is_ok());
         assert!(check(&with("links", "links", "A, javascript:alert(1)")).is_err());

@@ -13,7 +13,6 @@ mod widgets;
 
 use crate::bar::press_keys;
 use crate::cards::value::Value;
-use crate::settings::Style;
 use crate::ui::host::{self, Place, Spec, WM_SHOW_VIEW};
 use crate::{AnyResult, app_windows, autostart, bar};
 use std::path::PathBuf;
@@ -126,23 +125,29 @@ pub fn quote(text: &str) -> String {
 }
 
 fn set_option(name: &str, value: f64) -> Result<(), String> {
-    let on = value != 0.0;
-    match name {
-        "fullWidth" => crate::settings::save_style(if on { Style::Bar } else { Style::Dock }),
-        "login" => {
-            if autostart::is_enabled() != on {
-                autostart::toggle();
-            }
-        }
-        "fullscreenTime" => crate::settings::save_fullscreen_time(on),
-        "startMenu" => crate::settings::save_own_start_menu(on),
-        "timerSound" => crate::settings::save_timer_sound(on),
-        "aimSpeed" => crate::settings::save_aim_speed(value as u32),
-        "glassTint" => crate::settings::save_glass_tint(value as u32),
-        _ => return Err("Unknown setting.".into()),
-    }
+    saver(name).ok_or("Unknown setting.")?(value);
     bar::reload();
     Ok(())
+}
+
+/// What saves an option.
+fn saver(name: &str) -> Option<fn(f64)> {
+    use crate::settings::*;
+    Some(match name {
+        "fullWidth" => |value| save_style(if value != 0.0 { Style::Bar } else { Style::Dock }),
+        "login" => |value| {
+            if autostart::is_enabled() != (value != 0.0) {
+                autostart::toggle();
+            }
+        },
+        "fullscreenTime" => |value| save_fullscreen_time(value != 0.0),
+        "startMenu" => |value| save_own_start_menu(value != 0.0),
+        "timerSound" => |value| save_timer_sound(value != 0.0),
+        "calendarFolded" => |value| save_calendar_folded(value != 0.0),
+        "aimSpeed" => |value| save_aim_speed(value as u32),
+        "glassTint" => |value| save_glass_tint(value as u32),
+        _ => return None,
+    })
 }
 
 /// Changes which screens are used, like Win+P.
@@ -224,7 +229,7 @@ fn data_folder() -> std::io::Result<PathBuf> {
 fn load_json(file: &str) -> Option<Value> {
     let path = data_folder().ok()?.join(file);
     let text = std::fs::read_to_string(&path).ok()?;
-    let value = Value::parse(&text).filter(|value| matches!(value, Value::Object(_)));
+    let value = Value::parse_own(&text).filter(|value| matches!(value, Value::Object(_)));
     if value.is_none() {
         // Keep it, in case someone can rescue what's inside.
         let _ = std::fs::rename(&path, path.with_extension("broken.json"));

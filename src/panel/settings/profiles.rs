@@ -64,10 +64,11 @@ struct Changes {
     hotkey: Option<(u32, u32)>,
 }
 
+const NAMES: [&str; 8] =
+    ["fullWidth", "login", "fullscreenTime", "timerSound", "startMenu", "aimSpeed", "glassTint", "calendarFolded"];
+
 /// Everything is checked before anything is changed.
 fn read(data: &Value) -> Result<Changes, String> {
-    const NAMES: [&str; 8] =
-        ["fullWidth", "login", "fullscreenTime", "timerSound", "startMenu", "aimSpeed", "glassTint", "calendarFolded"];
     let Value::Object(fields) = data else { return Err("Settings file must contain an object.".into()) };
     let mut changes = Changes { options: Vec::new(), hotkey: None };
     for (name, value) in fields {
@@ -219,7 +220,8 @@ mod tests {
     #[test]
     fn what_is_saved_can_be_read() {
         let changes = read(&capture()).unwrap();
-        assert_eq!(changes.options.len(), 8);
+        assert_eq!(changes.options.len(), NAMES.len());
+        assert!(NAMES.iter().all(|name| crate::panel::saver(name).is_some()), "each can be set again");
         assert!(changes.hotkey.is_some());
     }
 }

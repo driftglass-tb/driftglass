@@ -36,6 +36,8 @@ const EDGE: f32 = 40.0;
 const EDGE_STEP: f32 = 9.0;
 /// So that not every letter is saved by itself.
 const SAVE_DELAY: Duration = Duration::from_millis(300);
+/// After that didn't work.
+const SAVE_AGAIN: Duration = Duration::from_secs(10);
 
 /// A widget that's being moved, or resized by its corner.
 struct Lifted {
@@ -65,7 +67,8 @@ pub enum Message {
     GetForecast,
     Forecast(Result<Value, String>),
     GetValue(String),
-    Value(String, Result<(String, String), String>),
+    /// With the address and path that it's from.
+    Value(String, (String, String), Result<(String, String), String>),
     // Of the ready-made ones, by their id.
     Note(String, String),
     Draft(String, String),
@@ -212,11 +215,13 @@ impl Panel {
     }
 
     fn save(&mut self, ui: Option<&mut Ui<Message>>) {
-        if std::mem::take(&mut self.is_unsaved)
-            && self.state.save().is_err()
-            && let Some(ui) = ui
-        {
+        if !self.is_unsaved {
+            return;
+        }
+        self.is_unsaved = self.state.save().is_err();
+        if self.is_unsaved && let Some(ui) = ui {
             ui.toast("Your changes could not be saved.");
+            ui.after(SAVE_AGAIN, Message::Save);
         }
     }
 
@@ -398,12 +403,19 @@ impl App for Panel {
             Message::GetValue(id) => {
                 let custom = self.index_of(&id).and_then(|index| self.state.custom_of(&self.state.widgets[index]));
                 if let Some(custom) = custom {
-                    let (address, path) = (custom.get("url").to_string(), custom.get("path").to_string());
-                    ui.run(move || Message::Value(id, get_value(&address, &path)));
+                    let from = (custom.get("url").to_string(), custom.get("path").to_string());
+                    ui.run(move || {
+                        let value = get_value(&from.0, &from.1);
+                        Message::Value(id, from, value)
+                    });
                 }
             }
-            Message::Value(id, value) => {
-                self.values.insert(id, value);
+            Message::Value(id, from, value) => {
+                // It can have been changed since it was asked for.
+                let custom = self.index_of(&id).and_then(|index| self.state.custom_of(&self.state.widgets[index]));
+                if custom.is_some_and(|custom| (custom.get("url"), custom.get("path")) == (from.0.as_str(), from.1.as_str())) {
+                    self.values.insert(id, value);
+                }
             }
             Message::Note(id, text) => {
                 if let Some(widget) = self.widget(&id) {
@@ -622,7 +634,7 @@ impl Panel {
         let mut front = Vec::new();
         for ((widget, area), place) in self.state.widgets.iter().zip(&shown).zip(&all) {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
-            let card = self.card(widget).width(width).height(height);
+            let card = self.card(widget).key(&format!("card {}", widget.id)).width(width).height(height);
             match lifted.filter(|lifted| lifted.id == widget.id) {
                 Some(lifted) => {
                     let slot = drawing(|painter, area| painter.dashes(area, 12.0, with_alpha(theme().accent, 0.7)));
@@ -1030,6 +1042,20 @@ mod tests {
         host.click_on("Delete Trip");
         host.click_on("Delete, and remove 1? Trip");
         assert!(host.app.state.widgets.is_empty() && host.app.state.custom.is_empty());
+    }
+
+    #[test]
+    fn ignores_values_of_before_a_change() {
+        let mut host = panel(r#"{"custom":[{"id":"c","name":"Price","size":"small","kind":"value",
+            "config":{"url":"https://a.example","path":"new"}}],"widgets":[{"id":"v","type":"custom:c","size":"small","data":{}}]}"#);
+        let mut arrives = |path: &str, value: &str| {
+            let from = ("https://a.example".to_string(), path.to_string());
+            host.tell(Message::Value("v".into(), from, Ok((value.into(), "10:00".into()))));
+            host.text()
+        };
+        assert!(arrives("new", "12").contains("12"));
+        let text = arrives("old", "99");
+        assert!(text.contains("12") && !text.contains("99"));
     }
 
     #[test]

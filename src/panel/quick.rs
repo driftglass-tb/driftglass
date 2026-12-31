@@ -299,10 +299,14 @@ impl App for Quick {
                     self.sound = sound;
                 }
             }
-            Message::Mixer(apps) => {
-                if !ui.is_running("app volume") {
-                    self.mixer = Some(apps);
+            Message::Mixer(mut apps) => {
+                for (app, volume) in &mut apps {
+                    let known = self.mixer.iter().flatten().find(|(other, _)| other == app);
+                    if let Some((_, now)) = known.filter(|_| ui.is_running(&format!("volume of {app}"))) {
+                        *volume = *now;
+                    }
                 }
+                self.mixer = Some(apps);
             }
             Message::Playing(playing) => {
                 if let Some(Playing { title, artist, .. }) = &playing {
@@ -382,7 +386,7 @@ impl App for Quick {
                 if let Some((_, volume)) = known {
                     *volume = percent / 100.0;
                 }
-                ui.run_last("app volume", move || Message::Did(quick::set_app_volume(&app, percent / 100.0)));
+                ui.run_last(&format!("volume of {app}"), move || Message::Did(quick::set_app_volume(&app, percent / 100.0)));
             }
             Message::Media(command) => ui.run(move || {
                 let did = quick::control_media(command);
@@ -401,8 +405,10 @@ impl App for Quick {
                 }
             }
             Message::Screen(index, percent) => {
-                self.screens[index] = Some(percent as u32);
-                set_screen(ui, index, percent);
+                if let Some(screen) = self.screens.get_mut(index) {
+                    *screen = Some(percent as u32);
+                    set_screen(ui, index, percent);
+                }
             }
             Message::ShowScreens => self.shows_screens = !self.shows_screens,
             Message::Mode(mode) => {
@@ -702,7 +708,7 @@ impl Quick {
         let is_open = self.item.as_deref() == Some(name);
         let head = head.pad(10.0, 9.0).round(6.0).click(Message::Item(name.into())).role(Role::Expander(is_open));
         let inside = is_open.then(|| column(inside).gap(9.0).pads([42.0, 0.0, 10.0, 11.0]));
-        let item = column(some([Some(head), inside])).gap(0.0).round(6.0).group();
+        let item = column(some([Some(head), inside])).gap(0.0).round(6.0).group().key(&format!("item {name}"));
         if is_open { item.back(SOFT) } else { item.back(crate::canvas::grey(0.0, 0.0)).hover(SOFT) }
     }
 
@@ -818,7 +824,8 @@ impl Quick {
             let (volume, own) = ((volume * 100.0).round(), app.clone());
             row([
                 text(name).width(96.0).tip(app),
-                slider((0.0, 100.0), volume, format!("{app} volume"), move |value| Message::AppVolume(own.clone(), value)),
+                slider((0.0, 100.0), volume, format!("{app} volume"), move |value| Message::AppVolume(own.clone(), value))
+                    .key(&format!("volume of {app}")),
                 percent(volume),
             ])
         });
@@ -938,6 +945,22 @@ mod tests {
         assert!(host.text().contains("123 456"));
         host.click_on("Cancel");
         assert!(host.app.question.is_none());
+    }
+
+    #[test]
+    fn a_slider_ends_with_its_app() {
+        // No program has these names, so nothing of this PC changes.
+        let mut host = quick(View::Sound);
+        let app = |name: &str| (format!("driftglass test {name}"), 0.8);
+        host.app.mixer = Some(vec![app("one"), app("two")]);
+        host.save_picture("mixer");
+        let at = host.middle_of("driftglass test one volume");
+        host.hold(at);
+        assert_eq!(host.app.mixer.as_ref().unwrap()[0].1, 0.5);
+        host.app.mixer = Some(vec![app("two")]);
+        host.save_picture("mixer-after");
+        host.move_to((at.0 - 60.0, at.1));
+        assert_eq!(host.app.mixer, Some(vec![app("two")]), "that one wasn't held");
     }
 
     #[test]

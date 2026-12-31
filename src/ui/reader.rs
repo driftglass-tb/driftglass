@@ -81,7 +81,9 @@ pub fn describe<M>(
     for (index, node) in nodes.iter().enumerate() {
         let (parent, is_said) = node.parent.map_or((0, false), |parent| places[parent]);
         let id = NodeId(node.id.0);
-        let made = (index >= from && node.fade > 0.0 && !is_said).then(|| describe_one(nodes, index, editors)).flatten();
+        // A button says its text itself, but there can be others in it.
+        let is_left_out = is_said && !super::host::is_control(node);
+        let made = (index >= from && node.fade > 0.0 && !is_left_out).then(|| describe_one(nodes, index, editors)).flatten();
         let Some(mut made) = made.filter(|_| known.insert(id)) else {
             places.push((parent, is_said));
             continue;

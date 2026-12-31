@@ -448,8 +448,13 @@ mod tests {
     #[test]
     fn asks_for_how_long_to_snooze() {
         let mut host = host();
+        let read = |host: &Host<Quick>, name: &str| {
+            host.read_out().nodes.iter().filter(|(_, node)| node.label() == Some(name)).count()
+        };
+        assert_eq!((read(&host, "Snooze"), read(&host, "Dismiss")), (3, 3), "also for screen readers");
         host.click_on("Snooze");
         assert_eq!(host.app.notifications.snoozing, Some(2), "the last one on the screen");
+        assert_eq!(read(&host, "10 min"), 1);
         host.save_picture("snoozing");
         assert!(host.text().contains("10 min") && host.text().contains("1 hour"));
         host.click_on("Snooze");

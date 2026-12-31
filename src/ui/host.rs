@@ -344,6 +344,8 @@ pub struct Host<A: App> {
     need: Need,
     is_closing: bool,
     keyboard: Option<Keyboard>,
+    /// How far the window is moved up for the on-screen keyboard, in pixels.
+    raised: i32,
     glass: Option<(GlassMaker, Glass)>,
     surface: Option<Surface>,
     reader: Option<Reader>,
@@ -357,7 +359,7 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
 }
 
 /// Whether the mouse does something with it.
-fn is_control<M>(node: &Node<M>) -> bool {
+pub fn is_control<M>(node: &Node<M>) -> bool {
     let element = &node.element;
     element.click.is_some() || element.drag.is_some() || matches!(element.kind, Kind::Slider { .. } | Kind::Input(_))
 }
@@ -390,6 +392,7 @@ impl<A: App> Host<A> {
             need: Need::View,
             is_closing: false,
             keyboard: None,
+            raised: 0,
             glass: None,
             surface: None,
             reader: None,
@@ -566,9 +569,10 @@ impl<A: App> Host<A> {
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             return;
         }
-        let _ = surface.present(hwnd, self.area.left, self.area.top, 1.0);
+        let area = RECT { top: self.area.top - self.raised, bottom: self.area.bottom - self.raised, ..self.area };
+        let _ = surface.present(hwnd, area.left, area.top, 1.0);
         if let Some((_, glass)) = &mut self.glass {
-            let _ = glass.place(self.area, DOCK_RADIUS * self.scale, 1.0);
+            let _ = glass.place(area, DOCK_RADIUS * self.scale, 1.0);
         }
     }
 
@@ -881,11 +885,36 @@ impl<A: App> Host<A> {
                 }
                 if touch::is_touch() && let Some(keyboard) = &self.keyboard {
                     keyboard.show();
+                    self.rise(); // if it was already there, for another one
                 }
             }
             _ if element.drag.is_some() => self.held = Some(Held::Drag { id, from: at, is_moving: false }),
             _ => self.held = Some(Held::Click(id)),
         }
+    }
+
+    /// Moves the window up while what's typed in is behind the on-screen keyboard.
+    fn rise(&mut self) {
+        let hwnd = self.ui.hwnd;
+        let mut window = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut window) }.is_err() {
+            return;
+        }
+        let covered = self.keyboard.as_ref().and_then(Keyboard::area).filter(|covered| {
+            covered.left < window.right && window.left < covered.right
+        });
+        let field = self.focus.and_then(|id| self.index_of(id)).map(|index| self.nodes[index].area);
+        let raised = covered.zip(field).map_or(0, |(covered, field)| {
+            let mut at = POINT { x: 0, y: (field.bottom * self.scale) as i32 };
+            let _ = unsafe { ClientToScreen(hwnd, &mut at) };
+            (at.y + self.raised + (8.0 * self.scale) as i32 - covered.top).max(0)
+        });
+        let by = raised - std::mem::replace(&mut self.raised, raised);
+        if by != 0 && self.place == Place::Window && !unsafe { IsZoomed(hwnd) }.as_bool() {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
+            let _ = unsafe { SetWindowPos(hwnd, None, window.left, window.top - by, 0, 0, flags) };
+        }
+        self.need(Need::Paint);
     }
 
     fn mouse_up(&mut self, at: (f32, f32)) {
@@ -1432,12 +1461,7 @@ impl<A: App> Hosted for Host<A> {
                 let (y, is_new) = touch::swipe(lp)?;
                 self.swiped(y, is_new);
             }
-            // What's typed in stays above the on-screen keyboard.
-            WM_KEYBOARD => {
-                if let Some(index) = self.focus.and_then(|id| self.index_of(id)) {
-                    self.reveal(index);
-                }
-            }
+            WM_KEYBOARD => self.rise(),
             WM_CHAR => self.typed(wp.0 as u16),
             WM_SYSCHAR if self.takes_keys() => {}
             WM_SYSKEYDOWN if self.takes_keys() => {
@@ -1686,6 +1710,22 @@ pub mod tests {
             self.mouse_down(at, false);
             self.finish();
             self.mouse_up(at);
+            self.finish();
+        }
+
+        pub fn tell(&mut self, message: A::Message) {
+            self.send(message);
+            self.finish();
+        }
+
+        /// Presses the mouse there, without letting go.
+        pub fn hold(&mut self, at: (f32, f32)) {
+            self.mouse_down(at, false);
+            self.finish();
+        }
+
+        pub fn move_to(&mut self, at: (f32, f32)) {
+            self.mouse_moved(at);
             self.finish();
         }
 
