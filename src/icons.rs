@@ -1,5 +1,6 @@
 //! Gets a window's icon: from the window, its Store app, or its .exe.
 
+use crate::cards::script::images::Picture;
 use windows::Win32::Foundation::{CloseHandle, E_OUTOFMEMORY, HWND, LPARAM, PROPERTYKEY, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::*;
@@ -7,7 +8,7 @@ use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUse
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, STREAM_SEEK_CUR, STREAM_SEEK_SET,
 };
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
@@ -83,6 +84,39 @@ impl IconLoader {
             WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bitmap)
         }
     }
+}
+
+/// A picture of a kind that Windows reads, made smaller if it's larger than `side`.
+pub fn read(name: &str, bytes: &[u8], side: u32) -> Option<Picture> {
+    let read = || unsafe {
+        let factory = IconLoader::new()?.0;
+        let stream = SHCreateMemStream(Some(bytes)).ok_or(E_OUTOFMEMORY)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        // An icon has several sizes.
+        let (mut best, mut width, mut height) = (None, 0, 0);
+        for index in 0..decoder.GetFrameCount()? {
+            let frame = decoder.GetFrame(index)?;
+            let (mut wide, mut high) = (0, 0);
+            frame.GetSize(&mut wide, &mut high)?;
+            if wide > width {
+                (best, width, height) = (Some(frame), wide, high);
+            }
+        }
+        let image = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &best.ok_or(E_OUTOFMEMORY)?)?;
+        let longest = width.max(height).max(side);
+        (width, height) = ((width * side).div_ceil(longest).max(1), (height * side).div_ceil(longest).max(1));
+        let small = factory.CreateBitmapScaler()?;
+        small.Initialize(&image, width, height, WICBitmapInterpolationModeFant)?;
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        small.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+        Ok::<_, windows::core::Error>(Picture { name: name.into(), width, height, pixels })
+    };
+    // Kept, because more of them follow.
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
+    read().ok()
 }
 
 /// An app's icon as the contents of an image file. Can take a moment.

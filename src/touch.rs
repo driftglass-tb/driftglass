@@ -44,6 +44,12 @@ pub fn watch_swipes(hwnd: HWND) -> Result<()> {
     unsafe { SetGestureConfig(hwnd, 0, &[config], size_of::<GESTURECONFIG>() as u32) }
 }
 
+/// Makes a finger work like the mouse again, for what can be dragged.
+pub fn ignore_swipes(hwnd: HWND) -> Result<()> {
+    let config = GESTURECONFIG { dwID: GID_PAN, dwWant: 0, dwBlock: PAN };
+    unsafe { SetGestureConfig(hwnd, 0, &[config], size_of::<GESTURECONFIG>() as u32) }
+}
+
 /// Where a swipe is, and whether it just began. `None` for other gestures, which are for
 /// Windows to handle.
 pub fn swipe(lp: LPARAM) -> Option<(i32, bool)> {

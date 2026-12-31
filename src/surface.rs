@@ -11,6 +11,8 @@ pub struct Surface {
     pub height: i32,
     bitmap: HBITMAP,
     original: HGDIOBJ,
+    #[cfg(test)]
+    pixels: *const u8,
 }
 
 impl Surface {
@@ -35,7 +37,15 @@ impl Surface {
             match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) {
                 Ok(bitmap) => {
                     let original = SelectObject(dc, bitmap.into());
-                    Ok(Self { dc, width, height, bitmap, original })
+                    Ok(Self {
+                        dc,
+                        width,
+                        height,
+                        bitmap,
+                        original,
+                        #[cfg(test)]
+                        pixels: pixels.cast(),
+                    })
                 }
                 Err(error) => {
                     let _ = DeleteDC(dc);
@@ -43,6 +53,12 @@ impl Surface {
                 }
             }
         }
+    }
+
+    /// Blue, green, red and alpha, multiplied by that.
+    #[cfg(test)]
+    pub fn pixels(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.pixels, (self.width * self.height * 4) as usize) }
     }
 
     /// Moves, resizes and repaints the window in one step.

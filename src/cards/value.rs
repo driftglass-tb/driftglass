@@ -3,6 +3,8 @@
 use crate::panel::quote;
 
 const DEEPEST: usize = 64;
+/// For our own files. HTML widgets of before could keep anything in there.
+const DEEPEST_OWN: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -19,8 +21,17 @@ impl Value {
     /// Not if it's nested so deeply that going through it could take too much memory.
     /// Fields stay in their order, which Windows' own reader doesn't do.
     pub fn parse(json: &str) -> Option<Self> {
+        Self::parse_to(json, DEEPEST)
+    }
+
+    /// The same for a file of our own, where more is fine.
+    pub fn parse_own(json: &str) -> Option<Self> {
+        Self::parse_to(json, DEEPEST_OWN)
+    }
+
+    fn parse_to(json: &str, deepest: usize) -> Option<Self> {
         // Some editors put a mark at the start of the file.
-        let mut reader = Reader { rest: json.trim_start_matches('\u{FEFF}') };
+        let mut reader = Reader { rest: json.trim_start_matches('\u{FEFF}'), deepest };
         let value = reader.value(0)?;
         reader.skip_space();
         reader.rest.is_empty().then_some(value)
@@ -98,6 +109,7 @@ impl Value {
 
 struct Reader<'a> {
     rest: &'a str,
+    deepest: usize,
 }
 
 impl Reader<'_> {
@@ -114,7 +126,7 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Option<Value> {
-        if depth > DEEPEST {
+        if depth > self.deepest {
             return None;
         }
         self.skip_space();
@@ -237,6 +249,13 @@ mod tests {
         assert!(nested(DEEPEST).is_some());
         assert_eq!(nested(DEEPEST + 2), None);
         assert_eq!(nested(100_000), None);
+        // As deep as Windows' own reader goes, which read our files before.
+        use windows::Data::Json::JsonObject;
+        let own = |depth| format!("{{\"a\":{}{}}}", "[".repeat(depth), "]".repeat(depth));
+        for depth in [100, 500, 990, 5000] {
+            let before = JsonObject::Parse(&windows::core::HSTRING::from(own(depth))).is_ok();
+            assert!(!before || Value::parse_own(&own(depth)).is_some(), "{depth}");
+        }
     }
 
     #[test]

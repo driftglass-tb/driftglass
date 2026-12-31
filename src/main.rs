@@ -30,6 +30,7 @@ mod timer;
 mod touch;
 mod tray;
 mod tray_panel;
+mod ui;
 mod update;
 mod watchdog;
 mod weather;
@@ -135,6 +136,7 @@ fn run(updated: bool) -> AnyResult<()> {
         std::process::exit(0); // without touching the taskbar, which that one has hidden
     }
     renamed::take_over();
+    std::thread::spawn(renamed::forget_web_engine); // it can have thousands of files
     update::clean_up();
     let hwnd = bar::create()?;
 

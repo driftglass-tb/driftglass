@@ -5,9 +5,8 @@
 //! itself could change.
 
 use super::stored::{Stored, read_picture};
-use super::{Reply, done, with_com};
+use super::{Reply, with_com};
 use crate::icons;
-use crate::panel::quote;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Data::Xml::Dom::XmlDocument;
@@ -122,8 +121,16 @@ fn keep(folder: &Path, picture: &Path, now: i64, name: &str) -> Option<PathBuf> 
     Some(copy)
 }
 
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Snoozed {
+    /// In ms since 1970.
+    pub until: i64,
+    pub id: String,
+    pub title: String,
+}
+
 /// What's still to come back, soonest first.
-pub fn waiting() -> Reply {
+pub fn waiting() -> Reply<Vec<Snoozed>> {
     with_com(|| {
         let mut all = Vec::new();
         for later in notifier()?.GetScheduledToastNotifications()? {
@@ -131,11 +138,10 @@ pub fn waiting() -> Reply {
             let title = texts.GetAt(0)?.InnerText()?.to_string();
             let until = later.DeliveryTime()?.UniversalTime / 10_000 - EPOCH;
             let id = later.Id()?.to_string();
-            all.push((until, format!("{{\"id\":{},\"title\":{},\"until\":{until}}}", quote(&id), quote(&title))));
+            all.push(Snoozed { until, id, title });
         }
         all.sort();
-        let all: Vec<String> = all.into_iter().map(|(_, json)| json).collect();
-        Ok(format!("[{}]", all.join(",")))
+        Ok(all)
     })
 }
 
@@ -149,6 +155,6 @@ pub fn wake(id: &str) -> Reply {
                 notifier.Show(&ToastNotification::CreateToastNotification(&later.Content()?)?)?;
             }
         }
-        done()
+        Ok(())
     })
 }

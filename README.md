@@ -16,8 +16,9 @@ notification pane and widgets, and is written in Rust and plain Win32.
 - **Quick settings** for Wi-Fi, Bluetooth, sound for each app, brightness and more.
 - **Notifications** that can be snoozed, with a calendar.
 - **Widgets**, including your own, and a floating Pomodoro timer.
-- **Light**: one `.exe` of about 1 MB. The docks and the Start menu are drawn natively and use
-  roughly 20 to 40 MB of memory. The web engine for the panels only runs while one is open.
+- **Light**: one `.exe` of about 4 MB. The docks and the Start menu are drawn natively and use
+  roughly 20 to 40 MB of memory. The panels are too, and only run while one is open. There's no web
+  engine in it.
 - It follows your accent colour, and gives the Windows taskbar back whenever you want it.
 
 > [!NOTE]
@@ -250,7 +251,7 @@ shown when they're stored on this PC, never fetched from the internet.
 
 The grid button in the left dock opens the widgets panel, and the weather opens the
 forecast. **Add widget** has ready-made ones, and lets you make your own with a form or
-in HTML, CSS and JavaScript.
+[in TypeScript](docs/widgets.md).
 
 **Arrange** lets you drag widgets around, pull a corner to resize them, or remove them.
 With the keyboard, use the arrow keys, Enter and Delete.
@@ -260,13 +261,11 @@ With the keyboard, use the arrow keys, Enter and Delete.
   plain time, and carries on when the panel is closed.
 
   <img src="docs/timer.png" width="130" alt="The round floating timer">
-- Widgets written in code run in a sandbox. They can use the internet, but can't reach
-  files, programs or other widgets. `widget.save(value)` and `widget.load()` remember
-  one value per widget.
-  The CSS variables `--accent` and `--on-accent` follow the accent colour in Windows.
-- **Export** and **Import** share a widget as a file.
+- **Export** and **Import** share one that's made with the form as a file.
+- Up to version 0.8.1, widgets could also be written in HTML, or show a web page. Those aren't
+  shown anymore, but nothing of them is lost: **Save its code** puts one in a file, and the address
+  of a page still opens in your browser.
 - Everything is stored in `%APPDATA%\Driftglass\widgets.json`.
-- The panel needs WebView2, which comes with Windows 11.
 
 ## Privacy
 
@@ -292,7 +291,7 @@ Searching the web from the Start menu opens your browser, and only when you choo
   of notifications.
 - Many programs made with Electron don't say what a notification is about, so clicking one
   here only opens the app.
-- The docks and the Start menu can't be read by screen readers yet.
+- The docks and the Start menu can't be read by screen readers yet. The panels and the settings can.
 - The text is only in English.
 
 ## How it works
@@ -303,9 +302,9 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 |---|---|
 | Main | The docks, previews, tray and Start menu |
 | `--watchdog` | Brings the Windows taskbar back if the main one stops unexpectedly |
-| `--panel` | Quick settings, notifications, widgets or the settings window, in WebView2. Ends when that closes |
+| `--panel` | Quick settings, notifications, widgets or the settings window, drawn natively. Ends when that closes |
 | `--timer` | A floating timer |
-| `--card` | A native card, for trying out what may replace the web widgets |
+| `--card` | A widget in a window of its own |
 
 | Code | What's in it |
 |---|---|
@@ -314,7 +313,8 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
 | `src/cards/` | Native widgets, as [Adaptive Cards](docs/cards.md) or [with a script](docs/widget-platform.md) |
-| `src/panel.rs`, `src/pages/` | The WebView2 windows and their pages, in plain HTML, CSS and JavaScript |
+| `src/ui/` | The toolkit for the panels: layout, drawing, input, text fields and screen readers |
+| `src/panel/` | Quick settings, notifications, the widgets panel and the settings window |
 | `src/preview.rs`, `peek.rs` | Live window previews |
 | `src/status.rs` | Badges on apps, and windows that want attention |
 | `src/update.rs` | Updating from the settings |

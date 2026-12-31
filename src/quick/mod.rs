@@ -1,21 +1,17 @@
 //! What the quick settings can see and change. Everything here can be slow, so it's called from other threads.
-//!
-//! What's read is returned as JSON.
 
 mod activate;
-mod bluetooth;
+pub mod bluetooth;
 mod night_light;
-mod notifications;
+pub mod notifications;
 mod quiet;
-mod snooze;
+pub mod snooze;
 mod stored;
 pub use stored::badges;
-mod wifi;
+pub mod wifi;
 
-use crate::panel::{Notifier, quote};
 use crate::settings;
 use std::ffi::c_void;
-use windows::Data::Json::JsonObject;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as MediaSessions,
@@ -25,8 +21,7 @@ use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInforma
 use windows::Networking::NetworkOperators::{
     NetworkOperatorTetheringManager, TetheringOperationStatus, TetheringOperationalState,
 };
-use windows::Security::Cryptography::CryptographicBuffer;
-use windows::Storage::Streams::{Buffer, IRandomAccessStreamReference, InputStreamOptions};
+use windows::Storage::Streams::{Buffer, DataReader, IRandomAccessStreamReference, InputStreamOptions};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, LPARAM, RECT, S_OK};
@@ -40,19 +35,16 @@ use windows::Win32::System::Threading::*;
 use windows::core::{BOOL, Interface, Error, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR, Result};
 use windows_core::interface;
 
-type Reply = std::result::Result<String, String>;
+type Reply<T = ()> = std::result::Result<T, String>;
 
 /// Runs `work` with COM ready on this thread.
-fn with_com(work: impl FnOnce() -> Result<String>) -> Reply {
+fn with_com<T>(work: impl FnOnce() -> Result<T>) -> Reply<T> {
     // Once for the whole process, and kept, because some things outlive one request.
     static READY: std::sync::Once = std::sync::Once::new();
     READY.call_once(|| {
         let _ = unsafe { CoIncrementMTAUsage() };
     });
     work().map_err(|error| error.message())
-}
-fn done() -> Result<String> {
-    Ok("null".into())
 }
 
 /// Takes ownership of text Windows allocated for us.
@@ -62,111 +54,6 @@ unsafe fn take(text: PWSTR) -> String {
         CoTaskMemFree(Some(text.0.cast()));
         copy
     }
-}
-
-// ---------------------------------------------------------------- requests
-
-/// The work for a request from the page, if it's one of ours.
-pub fn request(call: &str, message: &JsonObject, notifier: Notifier) -> Option<Box<dyn FnOnce() -> Reply + Send>> {
-    let text = |name: &str| {
-        message.GetNamedString(&HSTRING::from(name)).map(|text| text.to_string()).unwrap_or_default()
-    };
-    let number = |name: &str| message.GetNamedNumber(&HSTRING::from(name)).unwrap_or(0.0);
-    let on = number("value") != 0.0;
-    Some(match call {
-        "sound" => Box::new(sound),
-        "setVolume" => {
-            let value = number("value") as f32;
-            Box::new(move || set_volume(value))
-        }
-        "setMuted" => Box::new(move || set_muted(on)),
-        "setOutput" => {
-            let device = text("device");
-            Box::new(move || set_output(&device))
-        }
-        "mixer" => Box::new(mixer),
-        "setAppVolume" => {
-            let (app, value) = (text("app"), number("value") as f32);
-            Box::new(move || set_app_volume(&app, value))
-        }
-        "playing" => Box::new(playing),
-        "artwork" => Box::new(artwork),
-        "media" => {
-            let command = text("command");
-            Box::new(move || control_media(&command))
-        }
-        "tiles" => Box::new(tiles),
-        "setTile" => {
-            let tile = text("tile");
-            Box::new(move || set_tile(&tile, on))
-        }
-        "brightness" => Box::new(brightness),
-        "setBrightness" => {
-            let (screen, percent) = (number("screen") as usize, number("value") as u32);
-            Box::new(move || set_brightness(screen, percent))
-        }
-        "networks" => Box::new(move || wifi::networks(on)),
-        "connect" => {
-            let (name, password) = (text("name"), text("password"));
-            let automatic = number("automatic") != 0.0;
-            Box::new(move || wifi::connect(&name, &password, automatic))
-        }
-        "disconnect" => Box::new(wifi::disconnect),
-        "forget" => {
-            let profile = text("profile");
-            Box::new(move || wifi::forget(&profile))
-        }
-        "notifications" => Box::new(notifications::list),
-        "appLogo" => {
-            let app = text("app");
-            Box::new(move || notifications::logo(&app))
-        }
-        "dismiss" => {
-            let ids: Vec<u32> = text("ids").split(',').filter_map(|id| id.parse().ok()).collect();
-            Box::new(move || notifications::dismiss(&ids))
-        }
-        "notificationPicture" => {
-            let (id, is_logo) = (number("notification") as u32, text("which") == "logo");
-            Box::new(move || notifications::picture(id, is_logo))
-        }
-        "snooze" => {
-            let (id, until) = (number("notification") as u32, number("until") as i64);
-            Box::new(move || notifications::snooze(id, until))
-        }
-        "snoozed" => Box::new(snooze::waiting),
-        "wake" => {
-            let id = text("snoozed");
-            Box::new(move || snooze::wake(&id))
-        }
-        "dismissAll" => Box::new(notifications::dismiss_all),
-        "openNotification" => {
-            let id = number("notification") as u32;
-            Box::new(move || notifications::open(id))
-        }
-        "bluetooth" => Box::new(bluetooth::paired),
-        "nearby" => Box::new(bluetooth::nearby),
-        "stopNearby" => Box::new(bluetooth::stop_nearby),
-        "pair" => {
-            let id = text("device");
-            Box::new(move || bluetooth::pair(&id, notifier))
-        }
-        "answerPairing" => {
-            let answer = on.then(|| text("pin"));
-            Box::new(move || {
-                bluetooth::answer(answer);
-                Ok("null".into())
-            })
-        }
-        "connectDevice" => {
-            let container = text("container");
-            Box::new(move || bluetooth::connect(&container, on))
-        }
-        "removeDevice" => {
-            let ids = text("devices").split('\n').map(String::from).collect::<Vec<_>>();
-            Box::new(move || bluetooth::remove(&ids))
-        }
-        _ => return None,
-    })
 }
 
 // ---------------------------------------------------------------- sound
@@ -182,7 +69,20 @@ fn volume() -> Result<IAudioEndpointVolume> {
     volume_of(eRender)
 }
 
-fn sound() -> Reply {
+pub struct Sound {
+    /// From 0 to 1.
+    pub volume: f32,
+    pub is_muted: bool,
+    pub outputs: Vec<Output>,
+}
+
+pub struct Output {
+    pub id: String,
+    pub name: String,
+    pub is_current: bool,
+}
+
+pub fn sound() -> Reply<Sound> {
     with_com(|| unsafe {
         let devices = devices()?;
         let current = take(devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?);
@@ -193,36 +93,30 @@ fn sound() -> Reply {
             let id = take(device.GetId()?);
             let name = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
             let name = take(PropVariantToStringAlloc(&name)?);
-            outputs.push(format!(
-                "{{\"id\":{},\"name\":{},\"current\":{}}}",
-                quote(&id),
-                quote(&name),
-                id == current
-            ));
+            outputs.push(Output { is_current: id == current, id, name });
         }
         let volume = volume()?;
-        Ok(format!(
-            "{{\"volume\":{},\"muted\":{},\"outputs\":[{}]}}",
-            volume.GetMasterVolumeLevelScalar()?,
-            volume.GetMute()?.as_bool(),
-            outputs.join(",")
-        ))
+        Ok(Sound {
+            volume: volume.GetMasterVolumeLevelScalar()?,
+            is_muted: volume.GetMute()?.as_bool(),
+            outputs,
+        })
     })
 }
 
-fn set_volume(value: f32) -> Reply {
+pub fn set_volume(value: f32) -> Reply {
     with_com(|| unsafe {
         let volume = volume()?;
         volume.SetMasterVolumeLevelScalar(value.clamp(0.0, 1.0), std::ptr::null())?;
         // As in Windows, moving the slider turns the sound back on.
         volume.SetMute(false, std::ptr::null())?;
-        done()
+        Ok(())
     })
 }
-fn set_muted(muted: bool) -> Reply {
+pub fn set_muted(muted: bool) -> Reply {
     with_com(|| unsafe {
         volume()?.SetMute(muted, std::ptr::null())?;
-        done()
+        Ok(())
     })
 }
 
@@ -245,14 +139,14 @@ unsafe trait IPolicyConfig: IUnknown {
 }
 const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
-fn set_output(id: &str) -> Reply {
+pub fn set_output(id: &str) -> Reply {
     with_com(|| unsafe {
         let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
         let id = HSTRING::from(id);
         for role in [eConsole, eMultimedia, eCommunications] {
             policy.set_default_endpoint(PCWSTR(id.as_ptr()), role).ok()?;
         }
-        done()
+        Ok(())
     })
 }
 
@@ -294,78 +188,82 @@ fn program(pid: u32) -> Option<String> {
     }
 }
 
-fn mixer() -> Reply {
+/// What can be heard, by name, with its volume.
+pub fn mixer() -> Reply<Vec<(String, f32)>> {
     with_com(|| {
         let mut apps: std::collections::BTreeMap<String, f32> = Default::default();
         for (name, volume) in app_volumes()? {
             let level = unsafe { volume.GetMasterVolume() }?;
             apps.entry(name).and_modify(|old| *old = old.max(level)).or_insert(level);
         }
-        let apps: Vec<String> = apps
-            .iter()
-            .map(|(name, level)| format!("{{\"app\":{},\"volume\":{level}}}", quote(name)))
-            .collect();
-        Ok(format!("[{}]", apps.join(",")))
+        Ok(apps.into_iter().collect())
     })
 }
 
-fn set_app_volume(app: &str, value: f32) -> Reply {
+pub fn set_app_volume(app: &str, value: f32) -> Reply {
     with_com(|| {
         for (name, volume) in app_volumes()? {
             if name == app {
                 unsafe { volume.SetMasterVolume(value.clamp(0.0, 1.0), std::ptr::null()) }?;
             }
         }
-        done()
+        Ok(())
     })
 }
 
 // ---------------------------------------------------------------- what's playing
 
-/// `null` if nothing is.
-fn playing() -> Reply {
+#[derive(Clone, PartialEq)]
+pub struct Playing {
+    pub title: String,
+    pub artist: String,
+    pub is_playing: bool,
+    pub has_next: bool,
+    pub has_previous: bool,
+}
+
+pub fn playing() -> Reply<Option<Playing>> {
     with_com(|| {
         // Having no current session is reported as an error.
         let Ok(session) = MediaSessions::RequestAsync()?.join()?.GetCurrentSession() else {
-            return done();
+            return Ok(None);
         };
         let about = session.TryGetMediaPropertiesAsync()?.join()?;
         let info = session.GetPlaybackInfo()?;
         let can = info.Controls()?;
-        Ok(format!(
-            "{{\"title\":{},\"artist\":{},\"playing\":{},\"canNext\":{},\"canPrevious\":{}}}",
-            quote(&about.Title()?.to_string()),
-            quote(&about.Artist()?.to_string()),
-            info.PlaybackStatus()? == PlaybackStatus::Playing,
-            can.IsNextEnabled()?,
-            can.IsPreviousEnabled()?,
-        ))
+        Ok(Some(Playing {
+            title: about.Title()?.to_string(),
+            artist: about.Artist()?.to_string(),
+            is_playing: info.PlaybackStatus()? == PlaybackStatus::Playing,
+            has_next: can.IsNextEnabled()?,
+            has_previous: can.IsPreviousEnabled()?,
+        }))
     })
 }
 
-/// The album art or video picture as a `data:` address, or `null`.
-fn artwork() -> Reply {
+/// The file of the album art or video picture.
+pub fn artwork() -> Reply<Option<Vec<u8>>> {
     with_com(|| {
         let session = MediaSessions::RequestAsync()?.join()?.GetCurrentSession()?;
-        data_address(&session.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?)
+        contents(&session.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?)
     })
 }
 
-/// A picture in a form that the page can show, or `null` if there's nothing in it.
-fn data_address(picture: &impl Interface) -> Result<String> {
+/// Of a picture, unless it's empty or too large.
+fn contents(picture: &impl Interface) -> Result<Option<Vec<u8>>> {
     const LARGEST: u32 = 4 << 20;
     let stream = picture.cast::<IRandomAccessStreamReference>()?.OpenReadAsync()?.join()?;
     let size = u32::try_from(stream.Size()?).unwrap_or(u32::MAX);
     if size == 0 || size > LARGEST {
-        return done();
+        return Ok(None);
     }
-    let buffer = Buffer::Create(size)?;
-    let bytes = stream.ReadAsync(&buffer, size, InputStreamOptions::None)?.join()?;
-    let text = CryptographicBuffer::EncodeToBase64String(&bytes)?;
-    Ok(quote(&format!("data:{};base64,{text}", stream.ContentType()?)))
+    let read = stream.ReadAsync(&Buffer::Create(size)?, size, InputStreamOptions::None)?.join()?;
+    let mut bytes = vec![0; read.Length()? as usize];
+    DataReader::FromBuffer(&read)?.ReadBytes(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
-fn control_media(command: &str) -> Reply {
+pub fn control_media(command: &str) -> Reply {
     with_com(|| {
         let session = MediaSessions::RequestAsync()?.join()?.GetCurrentSession()?;
         match command {
@@ -373,7 +271,7 @@ fn control_media(command: &str) -> Reply {
             "previous" => session.TrySkipPreviousAsync()?.join()?,
             _ => session.TryTogglePlayPauseAsync()?.join()?,
         };
-        done()
+        Ok(())
     })
 }
 
@@ -398,73 +296,86 @@ fn wifi_network() -> Result<String> {
     Ok(String::new())
 }
 
-/// What's on and off. Things this PC doesn't have are left out.
-fn tiles() -> Reply {
+#[derive(Clone, Default, PartialEq)]
+pub struct Tiles {
+    /// Things this PC doesn't have are left out.
+    pub on: Vec<(&'static str, bool)>,
+    /// The name of the Wi-Fi network.
+    pub network: String,
+    /// In percent, and whether it's charging.
+    pub battery: Option<(u8, bool)>,
+}
+
+impl Tiles {
+    pub fn is_on(&self, name: &str) -> Option<bool> {
+        self.on.iter().find(|(other, _)| *other == name).map(|(_, is_on)| *is_on)
+    }
+}
+
+/// What's on and off.
+pub fn tiles() -> Reply<Tiles> {
     with_com(|| {
-        let mut parts = vec![format!("\"dark\":{}", settings::is_dark_mode())];
+        let mut parts = vec![("dark", settings::is_dark_mode())];
         let mut any_on = false;
         let mut has_radio = false;
         for radio in Radio::GetRadiosAsync()?.join()? {
             let on = radio.State()? == RadioState::On;
             (any_on, has_radio) = (any_on || on, true);
             if let Some(name) = radio_name(radio.Kind()?) {
-                parts.push(format!("\"{name}\":{on}"));
+                parts.push((name, on));
             }
         }
         if has_radio {
-            parts.push(format!("\"airplane\":{}", !any_on));
+            parts.push(("airplane", !any_on));
         }
         if let Ok(on) = quiet::is_on() {
-            parts.push(format!("\"quiet\":{on}"));
+            parts.push(("quiet", on));
         }
         if let Some(on) = night_light::state() {
-            parts.push(format!("\"night\":{on}"));
+            parts.push(("night", on));
         }
         if let Ok(state) = hotspot().and_then(|hotspot| hotspot.TetheringOperationalState()) {
-            parts.push(format!("\"hotspot\":{}", state == TetheringOperationalState::On));
+            parts.push(("hotspot", state == TetheringOperationalState::On));
         }
-        parts.push(format!("\"network\":{}", quote(&wifi_network().unwrap_or_default())));
         if let Ok(muted) = volume_of(eCapture).and_then(|mic| unsafe { mic.GetMute() }) {
-            parts.push(format!("\"microphone\":{}", !muted.as_bool()));
+            parts.push(("microphone", !muted.as_bool()));
         }
         let mut power = SYSTEM_POWER_STATUS::default();
         let has_power = unsafe { GetSystemPowerStatus(&mut power) }.is_ok();
         // 255 means there's no battery.
-        if has_power && power.BatteryLifePercent <= 100 {
-            let (percent, charging) = (power.BatteryLifePercent, power.ACLineStatus == 1);
-            parts.push(format!("\"battery\":{percent},\"charging\":{charging}"));
-        }
-        Ok(format!("{{{}}}", parts.join(",")))
+        let battery = (has_power && power.BatteryLifePercent <= 100)
+            .then_some((power.BatteryLifePercent, power.ACLineStatus == 1));
+        Ok(Tiles { on: parts, network: wifi_network().unwrap_or_default(), battery })
     })
 }
 
-fn set_tile(name: &str, on: bool) -> Reply {
+pub fn set_tile(name: &str, on: bool) -> Reply {
     match name {
         "wifi" | "bluetooth" => set_radios(|kind| radio_name(kind) == Some(name), on),
         "airplane" => airplane_mode(on),
         "quiet" => with_com(|| {
             quiet::set(on)?;
-            done()
+            Ok(())
         }),
         "hotspot" => with_com(|| {
             let hotspot = hotspot()?;
             let result = if on { hotspot.StartTetheringAsync()? } else { hotspot.StopTetheringAsync()? };
             match result.join()?.Status()? {
-                TetheringOperationStatus::Success => done(),
+                TetheringOperationStatus::Success => Ok(()),
                 _ => Err(Error::new(E_FAIL, "Windows couldn't change the hotspot.")),
             }
         }),
         "night" => match night_light::set(on) {
-            true => Ok("null".into()),
+            true => Ok(()),
             false => Err("Night light can't be switched on this version of Windows.".into()),
         },
         "microphone" => with_com(|| unsafe {
             volume_of(eCapture)?.SetMute(!on, std::ptr::null())?;
-            done()
+            Ok(())
         }),
         "dark" => {
             settings::set_dark_mode(on);
-            Ok("null".into())
+            Ok(())
         }
         _ => Err("Unknown tile.".into()),
     }
@@ -487,7 +398,7 @@ fn set_radios(which: impl Fn(RadioKind) -> bool, on: bool) -> Reply {
                 radio.SetStateAsync(state)?.join()?;
             }
         }
-        done()
+        Ok(())
     })
 }
 
@@ -504,9 +415,9 @@ fn airplane_mode(on: bool) -> Reply {
                 was_on |= 1 << radio.Kind()?.0;
             }
         }
-        Ok(was_on.to_string())
+        Ok(was_on)
     })?;
-    settings::save_radios_before_airplane(was_on.parse().unwrap_or(u32::MAX));
+    settings::save_radios_before_airplane(was_on);
     set_radios(|_| true, false)
 }
 
@@ -555,21 +466,13 @@ fn brightness_of(screen: &PHYSICAL_MONITOR) -> Option<(u32, u32, u32)> {
     (ok != 0 && high > low).then_some((low, now, high))
 }
 
-/// Percentages, or `null` for screens that can't be controlled.
-fn brightness() -> Reply {
-    let screens = Screens::new();
-    let all: Vec<String> = screens
-        .0
-        .iter()
-        .map(|screen| match brightness_of(screen) {
-            Some((low, now, high)) => (now.saturating_sub(low) * 100 / (high - low)).to_string(),
-            None => "null".into(),
-        })
-        .collect();
-    Ok(format!("[{}]", all.join(",")))
+/// In percent, or nothing for a screen that can't be controlled.
+pub fn brightness() -> Vec<Option<u32>> {
+    let percent = |(low, now, high): (u32, u32, u32)| now.saturating_sub(low) * 100 / (high - low);
+    Screens::new().0.iter().map(|screen| brightness_of(screen).map(percent)).collect()
 }
 
-fn set_brightness(index: usize, percent: u32) -> Reply {
+pub fn set_brightness(index: usize, percent: u32) -> Reply {
     let screens = Screens::new();
     let screen = screens.0.get(index).ok_or("That screen has gone.")?;
     let (low, _, high) = brightness_of(screen).ok_or("This screen can't be controlled.")?;
@@ -577,5 +480,5 @@ fn set_brightness(index: usize, percent: u32) -> Reply {
     if unsafe { SetMonitorBrightness(screen.hPhysicalMonitor, value) } == 0 {
         return Err("The screen didn't accept that.".into());
     }
-    Ok("null".into())
+    Ok(())
 }
