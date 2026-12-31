@@ -1,7 +1,7 @@
 {
   "name": "Widget toolkit",
   "description": "Make your own widgets in TypeScript. Needs Node.js 22 or newer, and downloads TypeScript from npmjs.org when you first use it",
-  "version": "1.0",
+  "version": "1.1",
   "author": "Driftglass",
   "icon": "E90F",
   "commands": [
