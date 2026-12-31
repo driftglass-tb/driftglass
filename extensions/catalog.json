@@ -88,23 +88,23 @@
     {
       "id": "widget-toolkit",
       "repo": "driftglass-tb/driftglass",
-      "commit": "134c2ee08b36119b01eeeee0176ec1689b4025de",
+      "commit": "45b7f8d16fbdd0ab8990af3871cfa22ffca38278",
       "folder": "extensions/widget-toolkit",
       "name": "Widget toolkit",
       "description": "Make your own widgets in TypeScript. Needs Node.js 22 or newer, and downloads TypeScript from npmjs.org when you first use it",
-      "version": "1.0",
+      "version": "1.1",
       "author": "Driftglass",
       "runsPrograms": true,
       "commands": [
         { "title": "Make a widget", "keyword": "widget" }
       ],
       "files": [
-        { "name": "compiler.mjs", "sha256": "b84e1dc11e83b6804f09a68f56c16a9489749c990ff5b25db7cd97597401d73b" },
-        { "name": "driftglass.d.ts", "sha256": "e0f9d55a5884ee9f75c34dbacf8dcd27378260a633358e0859fa831478818890" },
-        { "name": "extension.json", "sha256": "f278cb9e108003210c4c9d59444c63fd34ee5a804521855bf3006003b19e0574" },
+        { "name": "compiler.mjs", "sha256": "666ce2b3a5b4232ddd8868e05a141d77354bf6b0df1a063184211feaf835531e" },
+        { "name": "driftglass.d.ts", "sha256": "035f0bf9895ae7442292b0e999b50e73965f67e79effaaadbdc67ccd3125602d" },
+        { "name": "extension.json", "sha256": "bf2000c9d72a1b7b8028ec0ae13b2f2d7a294ea433b98ace4b4bfcae4d0f70a2" },
         { "name": "template.json", "sha256": "e86cefa7464c299a366c0e7a4243de3f516e3363f836b581955f35ec25857afa" },
         { "name": "template.ts", "sha256": "f9e66d3035dfc37517ef23a2eb5bbed421f8d689f61099a29188ad3156e0b389" },
-        { "name": "toolkit.mjs", "sha256": "252ea1d3fe3999128000d0277605c45e41234f7d9be0d5976b23493526e146a6" },
+        { "name": "toolkit.mjs", "sha256": "fbb5992c66680fbc86e8ce69da17d2faca770675b46eb5e022f4ade56b4be1db" },
         { "name": "typescript.mjs", "sha256": "cdad0dccca15989ae7148b3c0d07b4dfdc9018696a26479c949d746b69cd21fb" }
       ]
     },
