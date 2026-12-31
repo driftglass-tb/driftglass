@@ -1,7 +1,6 @@
 //! Wi-Fi networks, through Windows' WLAN API.
 
-use super::{Reply, done};
-use crate::panel::quote;
+use super::Reply;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_FAIL, HANDLE, WIN32_ERROR};
 use windows::Win32::NetworkManagement::WiFi::*;
@@ -24,14 +23,23 @@ struct Adapter {
     id: GUID,
 }
 
-struct Network {
-    name: String,
+#[derive(Clone)]
+pub struct Network {
+    pub name: String,
     /// The saved profile, or empty if it isn't saved.
-    profile: String,
-    signal: u32,
-    secure: bool,
-    connected: bool,
-    auth: DOT11_AUTH_ALGORITHM,
+    pub profile: String,
+    /// In percent.
+    pub signal: u32,
+    pub secure: bool,
+    pub connected: bool,
+    pub auth: DOT11_AUTH_ALGORITHM,
+}
+
+impl Network {
+    /// Whether a password is enough.
+    pub fn is_supported(&self) -> bool {
+        !self.profile.is_empty() || security(self.auth).is_some()
+    }
 }
 
 impl Adapter {
@@ -149,28 +157,13 @@ impl Drop for Adapter {
 
 /// `scan` asks Windows to look around first; the results come in over the next
 /// few seconds.
-pub fn networks(scan: bool) -> Reply {
-    let list = || -> Result<String> {
+pub fn networks(scan: bool) -> Reply<Vec<Network>> {
+    let list = || {
         let adapter = Adapter::open()?;
         if scan {
             adapter.scan();
         }
-        let networks: Vec<String> = adapter
-            .networks()?
-            .iter()
-            .map(|n| {
-                format!(
-                    "{{\"name\":{},\"profile\":{},\"signal\":{},\"secure\":{},\"connected\":{},\"supported\":{}}}",
-                    quote(&n.name),
-                    quote(&n.profile),
-                    n.signal,
-                    n.secure,
-                    n.connected,
-                    !n.profile.is_empty() || security(n.auth).is_some(),
-                )
-            })
-            .collect();
-        Ok(format!("[{}]", networks.join(",")))
+        adapter.networks()
     };
     list().map_err(|error| match error.code().0 as u32 {
         0x80070005 => "Windows only shows networks when location is on.".into(),
@@ -225,7 +218,7 @@ fn profile_xml(name: &str, auth: (&str, &str), password: &str, automatic: bool) 
 
 /// Connects to a network by name. The password is only for ones that aren't saved.
 pub fn connect(name: &str, password: &str, automatic: bool) -> Reply {
-    let connect = || -> Result<String> {
+    let connect = || -> Result<()> {
         let adapter = Adapter::open()?;
         let networks = adapter.networks()?;
         let Some(network) = networks.iter().find(|n| n.name == name) else {
@@ -233,7 +226,7 @@ pub fn connect(name: &str, password: &str, automatic: bool) -> Reply {
         };
         if !network.profile.is_empty() {
             adapter.connect(&network.profile)?;
-            return done();
+            return Ok(());
         }
         let Some(auth) = security(network.auth) else {
             return fail("This network needs more than a password. Use Windows' Wi-Fi settings.");
@@ -251,16 +244,16 @@ pub fn connect(name: &str, password: &str, automatic: bool) -> Reply {
             let _ = adapter.forget(name); // so that the wrong password isn't kept
             return Err(error);
         }
-        done()
+        Ok(())
     };
     connect().map_err(|error| error.message())
 }
 
 pub fn disconnect() -> Reply {
-    let disconnect = || -> Result<String> {
+    let disconnect = || -> Result<()> {
         let adapter = Adapter::open()?;
         check(unsafe { WlanDisconnect(adapter.handle, &adapter.id, None) })?;
-        done()
+        Ok(())
     };
     disconnect().map_err(|error| error.message())
 }
@@ -268,7 +261,6 @@ pub fn disconnect() -> Reply {
 pub fn forget(profile: &str) -> Reply {
     Adapter::open()
         .and_then(|adapter| adapter.forget(profile))
-        .map(|()| "null".into())
         .map_err(|error| error.message())
 }
 

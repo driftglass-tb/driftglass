@@ -404,6 +404,7 @@ impl Extension {
     }
 
     /// Whether it starts programs, rather than only opening or copying things.
+    #[cfg(test)]
     pub fn runs_programs(&self) -> bool {
         let is_program = |command: &Command| matches!(command.does, Does::Run { .. });
         !self.providers.is_empty() || self.commands.iter().any(is_program)

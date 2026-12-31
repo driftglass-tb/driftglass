@@ -35,13 +35,6 @@ impl Accent {
         let level = if self.is_light() { 0.07 } else { 1.0 };
         D2D1_COLOR_F { r: level, g: level, b: level, a: 1.0 }
     }
-
-    /// As CSS variables.
-    pub fn css(self) -> String {
-        let Self { r, g, b } = self;
-        let text = if self.is_light() { "#121212" } else { "#ffffff" };
-        format!("--accent: #{r:02x}{g:02x}{b:02x}; --on-accent: {text}")
-    }
 }
 
 #[cfg(test)]
@@ -50,8 +43,8 @@ mod tests {
 
     #[test]
     fn text_stands_out_on_any_accent() {
-        let css = |r, g, b| Accent { r, g, b }.css();
-        assert_eq!(css(0xFF, 0xD5, 0x2A), "--accent: #ffd52a; --on-accent: #121212");
-        assert_eq!(css(0x10, 0x20, 0x80), "--accent: #102080; --on-accent: #ffffff");
+        let level = |r, g, b| Accent { r, g, b }.text_color().r;
+        assert_eq!(level(0xFF, 0xD5, 0x2A), 0.07);
+        assert_eq!(level(0x10, 0x20, 0x80), 1.0);
     }
 }

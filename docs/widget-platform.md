@@ -6,7 +6,7 @@ How widgets with code work, and why. They're written in TypeScript, and get exac
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
 - **A widget lists what it needs.** Driftglass gets those things for it. There's no way to ask for more.
-- **Users** get a small, signed package. They don't need the toolkit, Node.js or WebView2 for it.
+- **Users** get a small, signed package. They don't need the toolkit or Node.js for it.
 - **The catalog** has the widgets that someone reviewed. Other signed ones work too, after a warning.
 
 ## An example
@@ -277,7 +277,7 @@ downloads a fixed version with a checksum when it's first used, after asking.
 
 ## Extensions that exist today
 
-They keep working, with cards, programs and HTML widgets, and can stay in the catalog. They're all labelled
+They keep working, with cards and programs, and can stay in the catalog. They're all labelled
 **Full access to your PC**.
 An extension is either that or a strict widget, never both.
 

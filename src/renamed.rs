@@ -33,6 +33,14 @@ pub fn take_over() {
     autostart::take_over();
 }
 
+/// Until version 0.8.0 the panels were web pages. Removes what the web engine kept for those,
+/// which was never anything that someone made.
+pub fn forget_web_engine() {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let _ = std::fs::remove_dir_all(Path::new(&local).join(NEW).join("WebView2"));
+    }
+}
+
 /// Fails if there's nothing to rename, or already one with the new name. Both are fine.
 fn rename_key(key: PCWSTR, name: &str) {
     let _ = unsafe { RegRenameKey(HKEY_CURRENT_USER, key, &HSTRING::from(name)) };

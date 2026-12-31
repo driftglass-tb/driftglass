@@ -1,12 +1,10 @@
 //! The notifications in Windows' notification centre.
 
 use super::stored::{self, Stored};
-use super::{Reply, activate, data_address, done, with_com};
+use super::{Reply, activate, contents, with_com};
 use crate::icons;
-use crate::panel::quote;
 use std::time::Duration;
 use windows::Foundation::Size;
-use windows::Security::Cryptography::CryptographicBuffer;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 use windows::Win32::Foundation::E_FAIL;
@@ -37,53 +35,53 @@ fn texts_of(notification: &UserNotification) -> Result<Vec<String>> {
     texts.into_iter().map(|text| Ok(text.Text()?.to_string())).collect()
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Notification {
+    pub id: u32,
+    /// The id and name of who it's from. Not every app says that.
+    pub app: String,
+    pub name: String,
+    /// In ms since 1970.
+    pub time: i64,
+    pub texts: Vec<String>,
+    pub has_logo: bool,
+    pub is_round: bool,
+    pub has_picture: bool,
+}
+
 /// Newest first.
-pub fn list() -> Reply {
+pub fn list() -> Reply<Vec<Notification>> {
     with_com(|| {
         let all = all()?;
         let ids: Vec<u32> = all.iter().filter_map(|notification| notification.Id().ok()).collect();
         let stored = stored::about(&ids);
-        let mut list: Vec<(i64, String)> = all
-            .iter()
-            .filter_map(|notification| {
-                // From 100 ns since 1601 to ms since 1970.
-                let time = notification.CreationTime().ok()?.UniversalTime / 10_000 - 11_644_473_600_000;
-                Some((time, to_json(notification, time, stored.get(&notification.Id().ok()?)?).ok()?))
-            })
-            .collect();
-        list.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
-        let list: Vec<String> = list.into_iter().map(|(_, json)| json).collect();
-        Ok(format!("[{}]", list.join(",")))
+        let read = |notification: &UserNotification| read(notification, stored.get(&notification.Id().ok()?)?).ok();
+        let mut list: Vec<Notification> = all.iter().filter_map(read).collect();
+        list.sort_by_key(|notification| std::cmp::Reverse(notification.time));
+        Ok(list)
     })
 }
 
-fn to_json(notification: &UserNotification, time: i64, stored: &Stored) -> Result<String> {
-    // Not every app says who it is.
-    let app = app_of(notification).unwrap_or_default();
+fn read(notification: &UserNotification, stored: &Stored) -> Result<Notification> {
     let name = notification.AppInfo().and_then(|app| app.DisplayInfo()?.DisplayName());
-    let texts: Vec<String> = texts_of(notification)?.iter().map(|text| quote(text)).collect();
-    Ok(format!(
-        "{{\"id\":{},\"app\":{},\"name\":{},\"time\":{time},\"texts\":[{}],\
-         \"logo\":{},\"round\":{},\"picture\":{}}}",
-        notification.Id()?,
-        quote(&app),
-        quote(&name.unwrap_or_default().to_string()),
-        texts.join(","),
-        stored.logo.is_some(),
-        stored.is_round,
-        stored.picture.is_some(),
-    ))
+    Ok(Notification {
+        id: notification.Id()?,
+        app: app_of(notification).unwrap_or_default(),
+        name: name.unwrap_or_default().to_string(),
+        // From 100 ns since 1601 to ms since 1970.
+        time: notification.CreationTime()?.UniversalTime / 10_000 - 11_644_473_600_000,
+        texts: texts_of(notification)?,
+        has_logo: stored.logo.is_some(),
+        is_round: stored.is_round,
+        has_picture: stored.picture.is_some(),
+    })
 }
 
-/// A notification's own picture as a `data:` address, or `null`.
-pub fn picture(id: u32, is_logo: bool) -> Reply {
-    with_com(|| {
-        let stored = stored::about_one(id);
-        let path = if is_logo { &stored.logo } else { &stored.picture };
-        let Some((bytes, kind)) = path.as_ref().and_then(stored::read_picture) else { return done() };
-        let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&bytes)?)?;
-        Ok(quote(&format!("data:image/{kind};base64,{text}")))
-    })
+/// The file of a notification's own picture.
+pub fn picture(id: u32, is_logo: bool) -> Option<Vec<u8>> {
+    let stored = stored::about_one(id);
+    let path = if is_logo { &stored.logo } else { &stored.picture };
+    path.as_ref().and_then(stored::read_picture).map(|(bytes, _)| bytes)
 }
 
 fn find(id: u32) -> Result<UserNotification> {
@@ -99,32 +97,28 @@ pub fn snooze(id: u32, until: i64) -> Reply {
         let (app, texts) = (app_of(&notification)?, texts_of(&notification)?);
         super::snooze::snooze(&app, &name, &texts, &stored::about_one(id), until)?;
         let _ = listener()?.RemoveNotification(id);
-        done()
+        Ok(())
     })
 }
 
-/// The app's icon as a `data:` address, or `null`.
-pub fn logo(app: &str) -> Reply {
+/// The file of the app's icon.
+pub fn logo(app: &str) -> Reply<Option<Vec<u8>>> {
     with_com(|| {
-        let from_app = |notification: &UserNotification| app_of(notification).is_ok_and(|id| id == app);
-        let Some(notification) = all()?.into_iter().find(from_app) else { return done() };
         // The same icon as in the dock. Not every app has the other one.
         if let Some(picture) = icons::picture_of_app(app) {
-            let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&picture)?)?;
-            // Registered ones can be anything that browsers show; most are PNG or ICO.
-            let kind = if picture.starts_with(&[0, 0, 1, 0]) { "x-icon" } else { "png" };
-            return Ok(quote(&format!("data:image/{kind};base64,{text}")));
+            return Ok(Some(picture));
         }
+        let from_app = |notification: &UserNotification| app_of(notification).is_ok_and(|id| id == app);
+        let Some(notification) = all()?.into_iter().find(from_app) else { return Ok(None) };
         let size = Size { Width: 32.0, Height: 32.0 };
-        let logo = notification.AppInfo()?.DisplayInfo()?.GetLogo(size)?;
-        data_address(&logo)
+        contents(&notification.AppInfo()?.DisplayInfo()?.GetLogo(size)?)
     })
 }
 
 pub fn dismiss(ids: &[u32]) -> Reply {
     with_com(|| {
         remove(&listener()?, ids);
-        done()
+        Ok(())
     })
 }
 
@@ -152,12 +146,12 @@ pub fn dismiss_all() -> Reply {
         // It takes Windows a moment, and new ones can arrive meanwhile.
         for _ in 0..10 {
             if all()?.is_empty() {
-                return done();
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         match all()?.len() {
-            0 => done(),
+            0 => Ok(()),
             1 => Err(Error::new(E_FAIL, "One notification couldn't be cleared.")),
             left => Err(Error::new(E_FAIL, format!("{left} notifications couldn't be cleared."))),
         }
@@ -187,7 +181,7 @@ pub fn open(id: u32) -> Reply {
             }
         }
         let _ = listener()?.RemoveNotification(id);
-        done()
+        Ok(())
     })
 }
 

@@ -114,7 +114,7 @@ fn parse(reply: &HSTRING, unit: &str) -> Result<Weather> {
 }
 
 /// Icon and text for a WMO weather code.
-fn describe(code: u32, is_day: bool) -> (&'static str, &'static str) {
+pub fn describe(code: u32, is_day: bool) -> (&'static str, &'static str) {
     match code {
         0 if is_day => ("☀️", "Sunny"),
         0 => ("🌙", "Clear"),

@@ -103,24 +103,34 @@ pub fn command(id: &str, name: &str) {
     }
 }
 
-/// What a timer is doing, as JSON. `null` if it isn't open.
-pub fn state(id: &str) -> String {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct State {
+    /// In seconds.
+    pub left: u32,
+    pub length: u32,
+    pub phase: Phase,
+    pub is_running: bool,
+    pub round: u32,
+}
+
+/// What a timer is doing. Nothing if it isn't open.
+pub fn state(id: &str) -> Option<State> {
     let mut packed = 0usize;
     let asked = find(id).map(|hwnd| unsafe {
         let result = Some(&raw mut packed);
         SendMessageTimeoutW(hwnd, WM_QUERY, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 200, result)
     });
     if asked.is_none_or(|result| result.0 == 0) || packed == 0 {
-        return "null".into();
+        return None;
     }
-    let phase = ["Timer", "Focus", "Short break", "Long break"][packed >> 2 & 3];
-    format!(
-        "{{\"left\":{},\"length\":{},\"phase\":\"{phase}\",\"running\":{},\"round\":{}}}",
-        packed >> 8 & 0xFF_FFFF,
-        packed >> 32,
-        packed & 2 != 0,
-        packed >> 4 & 7,
-    )
+    let phase = [Phase::Countdown, Phase::Focus, Phase::ShortBreak, Phase::LongBreak][packed >> 2 & 3];
+    Some(State {
+        left: (packed >> 8 & 0xFF_FFFF) as u32,
+        length: (packed >> 32) as u32,
+        phase,
+        is_running: packed & 2 != 0,
+        round: (packed >> 4 & 7) as u32,
+    })
 }
 
 /// The other half of `state`. Never 0.

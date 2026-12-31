@@ -1,7 +1,6 @@
 //! Bluetooth devices: which there are, pairing, and connecting audio ones.
 
-use super::{Reply, devices, done, take, with_com};
-use crate::panel::{Notifier, quote};
+use super::{Reply, devices, take, with_com};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Sender, channel};
@@ -23,10 +22,15 @@ const IS_BLUETOOTH: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-464
 const ANSWER_TIME: Duration = Duration::from_secs(60);
 
 /// One thing with a name, which can be several devices to Windows.
-struct Device {
-    name: String,
-    ids: Vec<String>,
-    connected: bool,
+#[derive(Clone)]
+pub struct Device {
+    pub name: String,
+    pub ids: Vec<String>,
+    /// The physical device.
+    pub container: GUID,
+    pub connected: bool,
+    /// Can be connected from here.
+    pub is_audio: bool,
 }
 
 fn property<T: windows::core::RuntimeType + 'static>(device: &DeviceInformation, name: &str) -> Option<T> {
@@ -58,30 +62,27 @@ fn group(all: impl IntoIterator<Item = DeviceInformation>) -> Result<HashMap<GUI
         let connected = property(&device, "System.Devices.Aep.IsConnected").unwrap_or(false);
         // Without a container, only a shared name could tell that it's one device.
         let key = devices.iter().find(|(_, d)| d.name == name).map_or(container, |(key, _)| *key);
-        let entry = devices.entry(key).or_insert(Device { name, ids: Vec::new(), connected: false });
+        let entry = devices.entry(key).or_insert(Device {
+            name,
+            ids: Vec::new(),
+            container: key,
+            connected: false,
+            is_audio: false,
+        });
         entry.ids.push(id);
         entry.connected |= connected;
     }
     Ok(devices)
 }
 
-fn to_json(devices: &HashMap<GUID, Device>, audio: &[GUID]) -> String {
-    let mut all: Vec<_> = devices.iter().collect();
-    all.sort_by_key(|(_, device)| (!device.connected, device.name.to_lowercase()));
-    let all: Vec<String> = all
-        .into_iter()
-        .map(|(container, device)| {
-            let ids: Vec<String> = device.ids.iter().map(|id| quote(id)).collect();
-            format!(
-                "{{\"name\":{},\"ids\":[{}],\"container\":\"{container:?}\",\"connected\":{},\"audio\":{}}}",
-                quote(&device.name),
-                ids.join(","),
-                device.connected,
-                audio.contains(container),
-            )
-        })
-        .collect();
-    format!("[{}]", all.join(","))
+/// Connected ones first.
+fn sorted(devices: HashMap<GUID, Device>, audio: &[GUID]) -> Vec<Device> {
+    let mut all: Vec<Device> = devices.into_values().collect();
+    for device in &mut all {
+        device.is_audio = audio.contains(&device.container);
+    }
+    all.sort_by_key(|device| (!device.connected, device.name.to_lowercase()));
+    all
 }
 
 type Found = Arc<Mutex<HashMap<HSTRING, DeviceInformation>>>;
@@ -109,15 +110,15 @@ fn found_by(search: &Mutex<Option<Search>>, paired: bool) -> Result<HashMap<GUID
     group(found)
 }
 
-pub fn paired() -> Reply {
+pub fn paired() -> Reply<Vec<Device>> {
     with_com(|| {
         let audio: Vec<GUID> = audio_controls()?.into_iter().map(|(container, _)| container).collect();
-        Ok(to_json(&found_by(&PAIRED, true)?, &audio))
+        Ok(sorted(found_by(&PAIRED, true)?, &audio))
     })
 }
 
-pub fn nearby() -> Reply {
-    with_com(|| Ok(to_json(&found_by(&NEARBY, false)?, &[])))
+pub fn nearby() -> Reply<Vec<Device>> {
+    with_com(|| Ok(sorted(found_by(&NEARBY, false)?, &[])))
 }
 
 pub fn stop_nearby() -> Reply {
@@ -125,7 +126,7 @@ pub fn stop_nearby() -> Reply {
         if let Some(search) = NEARBY.lock().ok().and_then(|mut search| search.take()) {
             let _ = search.watcher.Stop();
         }
-        done()
+        Ok(())
     })
 }
 
@@ -176,21 +177,28 @@ pub fn answer(text: Option<String>) {
     }
 }
 
-/// Pairs with a device. If it needs a PIN, the page gets a `pairing` event, and
-/// replies through `answer`.
-pub fn pair(id: &str, notifier: Notifier) -> Reply {
+/// Something to do or answer while pairing.
+#[derive(Clone)]
+pub enum Question {
+    /// Whether the device shows this too.
+    Match(String),
+    /// The PIN of the device.
+    Enter,
+    /// To be typed on the device itself, so there's nothing to answer.
+    Show(String),
+}
+
+/// Pairs with a device. Questions go to `tell`, and their answers to `answer`.
+pub fn pair(id: &str, tell: impl Fn(Question) + Send + 'static) -> Reply {
     with_com(|| {
         let device = DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()?;
         let pairing = device.Pairing()?.Custom()?;
-        let ask = move |kind: &str, pin: &str| {
+        let ask = |question: Question, tell: &dyn Fn(Question)| {
             let (sender, receiver) = channel();
             if let Ok(mut answer) = ANSWER.lock() {
                 *answer = Some(sender);
             }
-            notifier.send(&format!(
-                "{{\"event\":\"pairing\",\"kind\":\"{kind}\",\"pin\":{}}}",
-                quote(pin)
-            ));
+            tell(question);
             receiver.recv_timeout(ANSWER_TIME).ok().flatten()
         };
         pairing.PairingRequested(&TypedEventHandler::new(
@@ -201,21 +209,18 @@ pub fn pair(id: &str, notifier: Notifier) -> Reply {
                 match request.PairingKind()? {
                     DevicePairingKinds::ConfirmOnly => request.Accept()?,
                     DevicePairingKinds::ConfirmPinMatch => {
-                        if ask("match", &pin).is_some() {
+                        if ask(Question::Match(pin), &tell).is_some() {
                             request.Accept()?;
                         }
                     }
                     DevicePairingKinds::ProvidePin => {
-                        if let Some(pin) = ask("enter", "") {
+                        if let Some(pin) = ask(Question::Enter, &tell) {
                             request.AcceptWithPin(&HSTRING::from(pin))?;
                         }
                     }
-                    // To be typed on the device itself. Windows waits for that.
+                    // Windows waits for that.
                     DevicePairingKinds::DisplayPin => {
-                        notifier.send(&format!(
-                            "{{\"event\":\"pairing\",\"kind\":\"show\",\"pin\":{}}}",
-                            quote(&pin)
-                        ));
+                        tell(Question::Show(pin));
                         request.Accept()?;
                     }
                     _ => {}
@@ -229,7 +234,7 @@ pub fn pair(id: &str, notifier: Notifier) -> Reply {
             | DevicePairingKinds::DisplayPin;
         let status = pairing.PairAsync(kinds)?.join()?.Status()?;
         let problem = match status {
-            DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired => return done(),
+            DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired => return Ok(()),
             DevicePairingResultStatus::NotReadyToPair => "It isn't in pairing mode.",
             DevicePairingResultStatus::ConnectionRejected
             | DevicePairingResultStatus::RejectedByHandler => "Pairing was refused.",
@@ -251,7 +256,7 @@ pub fn remove(ids: &[String]) -> Reply {
                 return Err(Error::new(E_FAIL, "Windows couldn't remove it."));
             }
         }
-        done()
+        Ok(())
     })
 }
 
@@ -291,11 +296,11 @@ fn audio_controls() -> Result<Vec<(GUID, IKsControl)>> {
 }
 
 /// Connects or disconnects a sound device. Others do that by themselves.
-pub fn connect(container: &str, on: bool) -> Reply {
+pub fn connect(container: GUID, on: bool) -> Reply {
     with_com(|| {
         let mut worked = false;
         for (id, control) in audio_controls()? {
-            if format!("{id:?}") != container {
+            if id != container {
                 continue;
             }
             let property = KSIDENTIFIER {
@@ -314,6 +319,6 @@ pub fn connect(container: &str, on: bool) -> Reply {
             }
             .is_ok();
         }
-        if worked { done() } else { Err(Error::new(E_FAIL, "Couldn't reach it. Is it on and close by?")) }
+        if worked { Ok(()) } else { Err(Error::new(E_FAIL, "Couldn't reach it. Is it on and close by?")) }
     })
 }

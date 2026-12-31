@@ -55,7 +55,7 @@ pub fn all() -> Vec<Installed> {
 }
 
 /// For the settings and the widgets panel.
-pub fn list() -> String {
+pub fn list() -> Vec<Value> {
     let text = |text: &str| Value::Text(text.into());
     let all = all().into_iter().map(|Installed { name, found }| {
         let mut fields = vec![("name".to_string(), text(&name))];
@@ -78,7 +78,7 @@ pub fn list() -> String {
         }
         Value::Object(fields)
     });
-    Value::List(all.collect()).json()
+    all.collect()
 }
 
 fn describe(needs: &Value) -> Value {
@@ -126,7 +126,7 @@ fn read_item(json: &Value) -> Option<Item> {
 
 /// Everything in it, each with a `state`: new, installed, update, or newer if what's here
 /// is a later version. One that was put here by hand is new, because it isn't reviewed.
-pub fn offers() -> Result<String, String> {
+pub fn offers() -> Result<Vec<Value>, String> {
     let (installed, remembered) = (all(), Remembered::load()?);
     let offers = read(&catalog::fetch(catalog::LIST)?)?.into_iter().map(|item| {
         let mine = choose(&installed, &item.identity, &remembered).and_then(|widget| widget.found.as_ref().ok());
@@ -144,7 +144,7 @@ pub fn offers() -> Result<String, String> {
         fields.push(("key".into(), Value::Text(item.identity)));
         Value::Object(fields)
     });
-    Ok(Value::List(offers.collect()).json())
+    Ok(offers.collect())
 }
 
 fn hash_of(package: &Package) -> String {
@@ -167,14 +167,14 @@ fn choose<'a>(all: &'a [Installed], identity: &str, remembered: &Remembered) -> 
 
 /// Installs or updates one. If it needs something that wasn't agreed to yet, nothing happens
 /// other than saying what that is, unless `agreed` is the package that was asked about.
-pub fn install(key: &str, agreed: &str) -> Result<String, String> {
+pub fn install(key: &str, agreed: &str) -> Result<Option<Value>, String> {
     let fetch = |address: &str| {
         http::get_bytes(address).map_err(|error| format!("Could not get the widget: {}", error.message()))
     };
     let list = catalog::fetch(catalog::LIST)?;
     let ready = match prepare(key, agreed, &list, Remembered::load()?, fetch, super::sign::check)? {
         Ok(ready) => ready,
-        Err(question) => return Ok(question),
+        Err(question) => return Ok(Some(question)),
     };
     // From here on, nothing else changes any of them.
     let _lock = trust::Lock::wait()?;
@@ -187,7 +187,7 @@ pub fn install(key: &str, agreed: &str) -> Result<String, String> {
         now.agree(&ready.origin, ready.package.manifest.get("needs"));
         now.put_in(&name, &ready.origin.identity);
     })?;
-    Ok("{}".into())
+    Ok(None)
 }
 
 /// Everything of a widget, checked and agreed to.
@@ -207,7 +207,7 @@ fn prepare(
     mut remembered: Remembered,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
     check: impl Fn(&[u8], &str) -> Result<super::sign::Signer, String>,
-) -> Result<Result<Ready, String>, String> {
+) -> Result<Result<Ready, Value>, String> {
     let item = read(list)?.into_iter().find(|item| item.identity == key).ok_or("That's no longer in the catalog.")?;
     let get = |name: &str| {
         let bytes = fetch(&format!("{RELEASES}/{}/{name}", item.tag))?;
@@ -268,7 +268,7 @@ fn replace(widgets: &Path, name: &str, is_update: bool, ready: &Ready) -> Result
 }
 
 /// What someone has to agree to, which of that is new, and for which package that is.
-fn ask(remembered: &Remembered, origin: &Origin, needs: &Value, hash: &str) -> String {
+fn ask(remembered: &Remembered, origin: &Origin, needs: &Value, hash: &str) -> Value {
     let text = |text: &str| Value::Text(text.into());
     let lines = trust::describe(needs, remembered.before(origin)).into_iter().map(|line| {
         Value::object([("what", text(&line.what)), ("detail", text(&line.detail)), ("isNew", Value::Bool(line.is_new))])
@@ -279,7 +279,7 @@ fn ask(remembered: &Remembered, origin: &Origin, needs: &Value, hash: &str) -> S
         (_, true) => trust::LEAK,
         _ => "",
     };
-    Value::object([("package", text(hash)), ("lines", Value::List(lines)), ("note", text(note))]).json()
+    Value::object([("package", text(hash)), ("lines", Value::List(lines)), ("note", text(note))])
 }
 
 /// Remembers what's in a folder of ours, for when that gets damaged.
@@ -402,7 +402,7 @@ pub mod tests {
         let try_it = |manifest: &str, script: &str, signer: Option<Signer>| try_as("", manifest, script, signer).map(|ready| ready.err());
         let hash = sha256(good.as_bytes()).unwrap();
         let asks = try_it(&good, "script", us()).unwrap().unwrap();
-        assert_eq!(asks, format!(r#"{{"package":"{hash}","lines":[{{"what":"Sees how busy your PC is","detail":"","isNew":false}}],"note":""}}"#));
+        assert_eq!(asks, Value::parse(&format!(r#"{{"package":"{hash}","lines":[{{"what":"Sees how busy your PC is","detail":"","isNew":false}}],"note":""}}"#)).unwrap());
         // Agreeing is only for the package that it asked about.
         assert!(try_as("another", &good, "script", us()).unwrap().is_err());
         assert!(try_as(&hash, &good, "script", us()).unwrap().is_ok());

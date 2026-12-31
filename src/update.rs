@@ -4,7 +4,6 @@
 //! can't be overwritten, but it can be renamed. So the old one steps aside, the new one
 //! takes its name, and that one then closes the old one and starts.
 
-use crate::panel::quote;
 use crate::start::catalog::sha256;
 use crate::{http, panel, settings};
 use std::path::{Path, PathBuf};
@@ -50,11 +49,11 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     http::download(url, LARGEST).map_err(|error| format!("Could not get it from GitHub: {}", error.message()))
 }
 
-/// The newest version, as JSON: its number, and whether it's newer than this one.
-pub fn check() -> Result<String, String> {
+/// The newest version, and whether it's newer than this one.
+pub fn check() -> Result<(String, bool), String> {
     let release = read(&fetch(LATEST)?)?;
     let is_newer = is_newer(&release.version, VERSION);
-    Ok(format!("{{\"version\":{},\"newer\":{is_newer}}}", quote(&release.version)))
+    Ok((release.version, is_newer))
 }
 
 /// Puts the newest version in the place of this one and starts it. It then closes us.

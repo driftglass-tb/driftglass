@@ -9,7 +9,7 @@ mod drawing;
 mod expression;
 pub mod script;
 mod sources;
-mod value;
+pub mod value;
 mod view;
 
 use crate::canvas::*;
