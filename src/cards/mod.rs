@@ -5,6 +5,7 @@
 
 mod card;
 mod expression;
+pub mod script;
 mod sources;
 mod value;
 mod view;
@@ -13,13 +14,16 @@ use crate::canvas::*;
 use crate::glass::{Glass, GlassMaker};
 use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
+use crate::start::catalog::sha256;
 use crate::start::extensions;
 use crate::surface::Surface;
 use crate::{AnyResult, peek, settings};
+use script::worker::{Answer, Worker};
+use script::{Need, Package};
 use card::{Align, Color, Element, Kind, Text};
 use sources::Source;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
@@ -39,6 +43,8 @@ const CLASS: PCWSTR = w!("DriftglassCard");
 const READY_MADE: [(&str, &str); 1] = [("system", include_str!("system.json"))];
 /// Before the id of an extension, a `/` and the id of one of its widgets.
 pub const EXTENSION: &str = "extension:";
+/// Before the folder of a widget with a script.
+pub const SCRIPT: &str = "script:";
 
 /// In DIPs.
 const PADDING: f32 = 14.0;
@@ -52,8 +58,14 @@ const WM_ARRIVED: u32 = WM_APP + 1;
 struct Arrived {
     /// Which version of the file asked for it.
     version: usize,
-    source: String,
-    data: Value,
+    what: What,
+}
+
+enum What {
+    /// From the source with this name.
+    Data(String, Value),
+    /// From the script.
+    View(Answer),
 }
 
 struct Card {
@@ -62,8 +74,10 @@ struct Card {
     file: Option<PathBuf>,
     /// The id of the extension that it's from.
     extension: Option<String>,
-    /// When the file was changed, if there is one. Nothing before the first look.
-    changed: Option<Option<SystemTime>>,
+    /// Whether the file says what a script needs, and isn't a card itself.
+    is_script: bool,
+    /// When the file and its script were changed, if they're there. Nothing before the first look.
+    changed: Option<[Option<SystemTime>; 2]>,
     /// Goes up when the card is replaced, so that data for the old one is ignored.
     version: usize,
     card: Value,
@@ -73,6 +87,10 @@ struct Card {
     data: Vec<(String, Value)>,
     /// From the last time that the data could be filled in.
     items: Vec<Element>,
+    /// Only for widgets with a script, which makes the items.
+    worker: Option<Worker>,
+    /// There's new data that the script hasn't had, because it was busy.
+    is_waiting: bool,
     /// What's wrong with the file as it is now, and with filling in the data.
     file_error: Option<String>,
     data_error: Option<String>,
@@ -124,6 +142,10 @@ pub fn run(which: &str) -> AnyResult<()> {
         if let Some((id, widget)) = which.strip_prefix(EXTENSION).and_then(|name| name.split_once('/')) {
             (file, extension) = (Some(extensions::card(id, widget)?), Some(id.to_string()));
         }
+        let folder = which.strip_prefix(SCRIPT).filter(|_| cfg!(debug_assertions));
+        if let Some(folder) = folder {
+            file = Some(PathBuf::from(folder).join(script::MANIFEST));
+        }
         let glass = settings::transparency_effects()
             .then(|| GlassMaker::new().and_then(|maker| maker.make().map(|glass| (maker, glass))))
             .and_then(Result::ok);
@@ -157,6 +179,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             hwnd,
             file,
             extension,
+            is_script: folder.is_some(),
             changed: None,
             version: 0,
             card: Value::Null,
@@ -164,6 +187,8 @@ pub fn run(which: &str) -> AnyResult<()> {
             arrivals: channel(),
             data: Vec::new(),
             items: Vec::new(),
+            worker: None,
+            is_waiting: false,
             file_error: None,
             data_error: None,
             glass,
@@ -264,13 +289,22 @@ impl Card {
     fn tick(&mut self) {
         let mut is_changed = self.items.is_empty();
         if let Some(file) = &self.file {
-            let changed = file.metadata().and_then(|file| file.modified()).ok();
+            let when = |file: &Path| file.metadata().and_then(|file| file.modified()).ok();
+            let script = self.is_script.then(|| when(&file.with_file_name(script::SCRIPT))).flatten();
+            let changed = [when(file), script];
             if self.changed != Some(changed) {
                 self.changed = Some(changed);
                 is_changed = true;
-                match std::fs::read_to_string(file) {
-                    Ok(json) => self.load(&json),
-                    Err(error) => self.file_error = Some(format!("The card can’t be read: {error}")),
+                let file = file.clone();
+                if self.is_script {
+                    if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
+                        self.file_error = Some(error);
+                    }
+                } else {
+                    match std::fs::read_to_string(&file) {
+                        Ok(json) => self.load(&json),
+                        Err(error) => self.file_error = Some(format!("The card can’t be read: {error}")),
+                    }
                 }
             }
         }
@@ -278,7 +312,7 @@ impl Card {
             let (hwnd, version, name) = (self.hwnd.0 as isize, self.version, source.name.clone());
             let arrivals = self.arrivals.0.clone();
             let send = move |data| {
-                let _ = arrivals.send(Arrived { version, source: name, data });
+                let _ = arrivals.send(Arrived { version, what: What::Data(name, data) });
                 let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
             };
             if let Some(data) = source.refresh(send) {
@@ -286,9 +320,34 @@ impl Card {
                 is_changed = true;
             }
         }
+        if let Some(worker) = &self.worker {
+            worker.check();
+        }
         if is_changed {
             self.update();
         }
+    }
+
+    /// The card is then only for its size and what it needs.
+    fn load_script(&mut self, folder: &Path) -> Result<(), String> {
+        let Package { manifest, script } = Package::read(folder)?;
+        let needs = manifest.get("needs");
+        let sources = sources::read_needs(needs)?;
+        let version = self.version + 1;
+        let (hwnd, arrivals) = (self.hwnd.0 as isize, self.arrivals.0.clone());
+        let send = move |answer| {
+            let _ = arrivals.send(Arrived { version, what: What::View(answer) });
+            let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
+        };
+        // Every widget its own, so that they can't reach each other.
+        let name = sha256(folder.to_string_lossy().as_bytes()).map_err(|error| error.message())?;
+        let worker = Worker::start(&format!("Driftglass.{}", &name[..32]), script, send);
+        self.worker = Some(worker.map_err(|error| format!("The widget can’t be started: {error}"))?);
+        let Value::Object(needs) = needs else { return Ok(()) };
+        self.data = needs.iter().filter(|(_, need)| Need::can_fail(need)).map(|(name, _)| (name.clone(), script::loading())).collect();
+        self.card = Value::object([("driftglass", Value::object([("size", manifest.get("size").clone())]))]);
+        (self.sources, self.version, self.file_error, self.data_error) = (sources, version, None, None);
+        Ok(())
     }
 
     /// Keeps showing the last version that worked if there's a mistake in this one.
@@ -317,20 +376,40 @@ impl Card {
     }
 
     fn arrived(&mut self) {
-        while let Ok(Arrived { version, source: name, data }) = self.arrivals.1.try_recv() {
-            if version == self.version
-                && let Some(source) = self.sources.iter_mut().find(|source| source.name == name)
-            {
-                source.arrived();
-                store(&mut self.data, &name, data);
-                self.update();
+        while let Ok(Arrived { version, what }) = self.arrivals.1.try_recv() {
+            if version != self.version {
+                continue;
+            }
+            match what {
+                What::Data(name, data) => {
+                    if let Some(source) = self.sources.iter_mut().find(|source| source.name == name) {
+                        source.arrived();
+                        store(&mut self.data, &name, data);
+                        self.update();
+                    }
+                }
+                What::View(answer) => {
+                    if let Some(worker) = &mut self.worker {
+                        worker.answered();
+                    }
+                    match answer.and_then(|view| card::from_view(&view)) {
+                        Ok(items) => (self.items, self.data_error) = (items, None),
+                        Err(error) => self.data_error = Some(error),
+                    }
+                    self.draw();
+                    if self.is_waiting {
+                        self.update();
+                    }
+                }
             }
         }
     }
 
     /// Fills in the data and draws it.
     fn update(&mut self) {
-        if self.card != Value::Null {
+        if let Some(worker) = &mut self.worker {
+            self.is_waiting = !worker.ask(&Value::Object(self.data.clone()));
+        } else if self.card != Value::Null {
             match card::build(&self.card, &Value::Object(self.data.clone())) {
                 Ok(items) => (self.items, self.data_error) = (items, None),
                 Err(error) => self.data_error = Some(error),

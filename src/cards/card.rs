@@ -78,6 +78,23 @@ pub fn build(card: &Value, root: &Value) -> Result<Vec<Element>, String> {
     elements(&body, "body")
 }
 
+/// What the script of a widget wants to show. Nothing is filled in, other than dates.
+pub fn from_view(view: &Value) -> Result<Vec<Element>, String> {
+    fn count(value: &Value) -> usize {
+        match value {
+            Value::List(items) => items.len() + items.iter().map(count).sum::<usize>(),
+            Value::Object(fields) => {
+                fields.iter().filter(|(name, _)| name != "values").map(|(_, value)| count(value)).sum()
+            }
+            _ => 0,
+        }
+    }
+    if count(view.get("view")) > MOST_ITEMS {
+        return Err("This widget has too much in it.".into());
+    }
+    elements(view, "view")
+}
+
 /// Finds mistakes in any `${...}`, also where there's no data for it yet.
 pub fn check(value: &Value) -> Result<(), String> {
     match value {
@@ -276,7 +293,7 @@ fn local_time(text: &str) -> Option<SYSTEMTIME> {
         b'Z' => 0,
         sign @ (b'+' | b'-') => {
             let (hours, minutes) = zone[1..].split_once(':')?;
-            let minutes = hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?;
+            let minutes = hours.parse::<u8>().ok()? as i64 * 60 + minutes.parse::<u8>().ok()? as i64;
             if *sign == b'+' { minutes } else { -minutes }
         }
         _ => return None,
@@ -352,6 +369,8 @@ mod tests {
         let times = same.map(|time| with_dates(&format!("At {{{{TIME({time})}}}}, {{{{DATE({time}, SHORT)}}}}.")));
         assert!(times[0].starts_with("At ") && !times[0].contains("{{"), "{}", times[0]);
         assert!(times.iter().all(|time| *time == times[0]), "{times:?}");
-        assert_eq!(with_dates("{{TIME(soon)}} {{"), "{{TIME(soon)}} {{");
+        for wrong in ["{{TIME(soon)}} {{", "{{TIME(2026-06-30T22:15:00+9223372036854775807:00)}}"] {
+            assert_eq!(with_dates(wrong), wrong);
+        }
     }
 }

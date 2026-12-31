@@ -1,10 +1,12 @@
 //! The data that a card asks for, in its `driftglass` part.
 
+use super::script::{self, Need, files, shape};
 use super::value::Value;
 use crate::http;
 use crate::start::extensions;
 use crate::widgets::{self, Widgets};
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How many values the graphs show.
@@ -23,6 +25,8 @@ enum From {
     Web(String),
     /// The ids of an extension and of one of its providers.
     Provider(String, String),
+    /// For a widget with a script, with what it has of the system.
+    Need(Arc<Mutex<Need>>, Option<Box<System>>),
 }
 
 struct System {
@@ -36,10 +40,7 @@ pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String
     let Value::Object(sources) = card.get("driftglass").get("sources") else { return Ok(Vec::new()) };
     let read = |(name, source): &(String, Value)| {
         let (from, fastest) = match source.get("type").text() {
-            "system" => {
-                let (widgets, cpu, memory) = (Widgets::new(), VecDeque::new(), VecDeque::new());
-                (From::System(Box::new(System { widgets, cpu, memory })), 1.0)
-            }
+            "system" => (From::System(Box::new(System::new())), 1.0),
             "http" => (From::Web(source.get("url").text().to_string()), 5.0),
             "provider" => {
                 let provider = source.get("id").text();
@@ -55,6 +56,21 @@ pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String
         Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()) })
     };
     sources.iter().map(read).collect()
+}
+
+/// What a widget with a script needs.
+pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
+    let Value::Object(needs) = needs else { return Err("The widget doesn’t say what it needs.".into()) };
+    let read = |(name, need): &(String, Value)| {
+        let (need, every) = Need::read(need).map_err(|error| format!("“{name}”: {error}"))?;
+        let system = matches!(need, Need::Cpu | Need::Memory | Need::Disks).then(|| Box::new(System::new()));
+        let from = From::Need(Arc::new(Mutex::new(need)), system);
+        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()) })
+    };
+    if needs.len() > script::MOST_NEEDS {
+        return Err("The widget needs too many things.".into());
+    }
+    needs.iter().map(read).collect()
 }
 
 impl Source {
@@ -82,6 +98,33 @@ impl Source {
                 std::thread::spawn(move || send(data(get())));
                 None
             }
+            From::Need(need, system) => {
+                let system = system.as_mut().map(|system| system.refresh());
+                let field = |name: &str| system.as_ref().map_or(Value::Null, |system| system.get(name).clone());
+                let now = match &*need.lock().unwrap() {
+                    Need::Clock => Some(Value::Number(shape::now())),
+                    Need::Cpu => Some(Value::object([("now", field("cpu")), ("history", field("cpuHistory"))])),
+                    Need::Memory => Some(Value::object([
+                        ("now", field("memory")),
+                        ("history", field("memoryHistory")),
+                        ("text", field("memoryText")),
+                    ])),
+                    Need::Disks => Some(field("disks")),
+                    Need::Json(..) | Need::Newest(_) => None,
+                };
+                self.due = now.is_some().then(|| Instant::now() + self.every);
+                if now.is_none() {
+                    let need = need.clone();
+                    std::thread::spawn(move || {
+                        send(script::state(match &mut *need.lock().unwrap() {
+                            Need::Json(pattern, shape) => files::json(pattern, shape, &files::folders),
+                            Need::Newest(newest) => newest.find(&files::folders),
+                            _ => Err("That isn’t in a file.".into()),
+                        }))
+                    });
+                }
+                now
+            }
         }
     }
 
@@ -96,6 +139,10 @@ fn data(reply: Result<String, String>) -> Value {
 }
 
 impl System {
+    fn new() -> Self {
+        Self { widgets: Widgets::new(), cpu: VecDeque::new(), memory: VecDeque::new() }
+    }
+
     fn refresh(&mut self) -> Value {
         let Self { widgets, cpu, memory } = self;
         widgets.refresh();

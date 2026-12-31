@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "id": "usage",
+  "title": "AI usage limits",
+  "description": "How much of the limits of Claude Code and Codex is used",
+  "version": "1.0",
+  "size": "wide",
+  "needs": {
+    "now": { "type": "clock", "every": 30 },
+    "claude": {
+      "type": "files.json",
+      "path": "{home}/.claude/usage-cache.json",
+      "shape": {
+        "object": {
+          "fetchedAt": "time",
+          "rate_limits": {
+            "object": {
+              "five_hour": { "maybe": { "object": { "used_percentage": "percent", "resets_at": { "maybe": "time" } } } },
+              "seven_day": { "maybe": { "object": { "used_percentage": "percent", "resets_at": { "maybe": "time" } } } }
+            }
+          }
+        }
+      },
+      "every": 30
+    },
+    "codex": {
+      "type": "files.newest",
+      "path": "{home}/.codex/sessions/{year}/{month}/{day}/rollout-*.jsonl",
+      "shape": {
+        "object": {
+          "timestamp": "time",
+          "payload": {
+            "object": {
+              "type": { "literal": "token_count" },
+              "rate_limits": {
+                "either": [
+                  {
+                    "object": {
+                      "limit_id": { "maybe": { "literal": "codex" } },
+                      "primary": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } },
+                      "secondary": { "maybe": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } } }
+                    }
+                  },
+                  {
+                    "object": {
+                      "limit_id": { "maybe": { "literal": "codex" } },
+                      "primary": { "maybe": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } } },
+                      "secondary": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "by": "timestamp",
+      "days": 14,
+      "every": 30
+    }
+  }
+}
