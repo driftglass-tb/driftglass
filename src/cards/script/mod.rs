@@ -18,6 +18,8 @@ use std::time::Duration;
 pub const MANIFEST: &str = "widget.json";
 pub const SCRIPT: &str = "widget.js";
 const FORMAT: f64 = 1.0;
+const LARGEST_MANIFEST: usize = 256 << 10;
+pub const MOST_NEEDS: usize = 32;
 
 /// Something that a widget needs.
 pub enum Need {
@@ -80,7 +82,11 @@ impl Package {
         let read = |name: &str| {
             std::fs::read_to_string(folder.join(name)).map_err(|error| format!("{name} can’t be read: {error}"))
         };
-        let manifest = Value::parse(&read(MANIFEST)?).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
+        let manifest = read(MANIFEST)?;
+        if manifest.len() > LARGEST_MANIFEST {
+            return Err(format!("{MANIFEST} is too large."));
+        }
+        let manifest = Value::parse(&manifest).ok_or(format!("{MANIFEST} isn’t valid JSON."))?;
         if manifest.get("format").number() != Some(FORMAT) {
             return Err("This widget needs another version of Driftglass.".into());
         }

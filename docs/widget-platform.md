@@ -1,7 +1,7 @@
 # Widget platform: the plan
 
-**This is being built**, and [the steps](#order) say how far it is. It's the plan for widgets that people write as code, and that get exactly
-what they say they need. What works today is in [Native cards](cards.md) and
+**This is being built**, and [the steps](#order) say how far it is. It's the plan for widgets that people
+write as code, and that get exactly what they say they need. What works today is in [Native cards](cards.md) and
 [Writing extensions](extensions.md).
 
 - **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.

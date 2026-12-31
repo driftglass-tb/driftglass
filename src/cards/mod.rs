@@ -74,8 +74,10 @@ struct Card {
     file: Option<PathBuf>,
     /// The id of the extension that it's from.
     extension: Option<String>,
-    /// When the file was changed, if there is one. Nothing before the first look.
-    changed: Option<Option<SystemTime>>,
+    /// Whether the file says what a script needs, and isn't a card itself.
+    is_script: bool,
+    /// When the file and its script were changed, if they're there. Nothing before the first look.
+    changed: Option<[Option<SystemTime>; 2]>,
     /// Goes up when the card is replaced, so that data for the old one is ignored.
     version: usize,
     card: Value,
@@ -140,7 +142,8 @@ pub fn run(which: &str) -> AnyResult<()> {
         if let Some((id, widget)) = which.strip_prefix(EXTENSION).and_then(|name| name.split_once('/')) {
             (file, extension) = (Some(extensions::card(id, widget)?), Some(id.to_string()));
         }
-        if let Some(folder) = which.strip_prefix(SCRIPT).filter(|_| cfg!(debug_assertions)) {
+        let folder = which.strip_prefix(SCRIPT).filter(|_| cfg!(debug_assertions));
+        if let Some(folder) = folder {
             file = Some(PathBuf::from(folder).join(script::MANIFEST));
         }
         let glass = settings::transparency_effects()
@@ -176,6 +179,7 @@ pub fn run(which: &str) -> AnyResult<()> {
             hwnd,
             file,
             extension,
+            is_script: folder.is_some(),
             changed: None,
             version: 0,
             card: Value::Null,
@@ -286,16 +290,14 @@ impl Card {
         let mut is_changed = self.items.is_empty();
         if let Some(file) = &self.file {
             let when = |file: &Path| file.metadata().and_then(|file| file.modified()).ok();
-            let is_script = file.ends_with(script::MANIFEST);
-            // The latest of its files.
-            let script = is_script.then(|| when(&file.with_file_name(script::SCRIPT))).flatten();
-            let changed = when(file).max(script);
+            let script = self.is_script.then(|| when(&file.with_file_name(script::SCRIPT))).flatten();
+            let changed = [when(file), script];
             if self.changed != Some(changed) {
                 self.changed = Some(changed);
                 is_changed = true;
                 let file = file.clone();
                 match std::fs::read_to_string(&file) {
-                    Ok(_) if is_script => {
+                    Ok(_) if self.is_script => {
                         if let Err(error) = self.load_script(file.parent().unwrap_or(&file)) {
                             self.file_error = Some(error);
                         }

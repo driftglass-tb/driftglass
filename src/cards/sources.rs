@@ -67,6 +67,9 @@ pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
         let from = From::Need(Arc::new(Mutex::new(need)), system);
         Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()) })
     };
+    if needs.len() > script::MOST_NEEDS {
+        return Err("The widget needs too many things.".into());
+    }
     needs.iter().map(read).collect()
 }
 

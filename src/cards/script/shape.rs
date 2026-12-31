@@ -62,8 +62,17 @@ impl Shape {
         }
     }
 
-    /// The part of `value` that has this shape. Nothing if it doesn't have it.
-    pub fn pick(&self, value: &Value) -> Option<Value> {
+    /// The part of `value` that has this shape. Nothing if it doesn't have it, or if that
+    /// would take more than about `most` bytes.
+    pub fn pick(&self, value: &Value, most: usize) -> Option<Value> {
+        self.pick_within(value, &mut { most })
+    }
+
+    fn pick_within(&self, value: &Value, left: &mut usize) -> Option<Value> {
+        // Also counts what's missing in the value, because that's filled in for every item.
+        let size = if let Value::Text(text) = value { text.len() } else { 0 };
+        *left = left.checked_sub(size + size_of::<Value>())?;
+        let mut pick = |shape: &Self, value: &Value| shape.pick_within(value, left);
         match (self, value) {
             (Self::Number, Value::Number(_)) | (Self::Text, Value::Text(_)) | (Self::Boolean, Value::Bool(_)) => {
                 Some(value.clone())
@@ -72,15 +81,15 @@ impl Shape {
             (Self::Time, _) => time(value).map(Value::Number),
             (Self::Literal(only), _) => (only == value).then(|| value.clone()),
             (Self::Maybe(_), Value::Null) => Some(Value::Null),
-            (Self::Maybe(shape), _) => shape.pick(value),
+            (Self::Maybe(shape), _) => pick(shape, value),
             (Self::List(shape), Value::List(items)) => {
-                items.iter().map(|item| shape.pick(item)).collect::<Option<_>>().map(Value::List)
+                items.iter().map(|item| pick(shape, item)).collect::<Option<_>>().map(Value::List)
             }
             (Self::Object(fields), Value::Object(_)) => {
-                let fields = fields.iter().map(|(name, shape)| Some((name.clone(), shape.pick(value.get(name))?)));
+                let fields = fields.iter().map(|(name, shape)| Some((name.clone(), pick(shape, value.get(name))?)));
                 fields.collect::<Option<_>>().map(Value::Object)
             }
-            (Self::Either(one, other), _) => one.pick(value).or_else(|| other.pick(value)),
+            (Self::Either(one, other), _) => pick(one, value).or_else(|| pick(other, value)),
             _ => None,
         }
     }
@@ -94,7 +103,7 @@ impl Shape {
         }
         if let Self::Object(fields) = self {
             for (name, shape) in fields {
-                if shape.pick(&Value::Null).is_none() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                if shape.pick(&Value::Null, 1000).is_none() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                     found.push(format!("\"{name}\""));
                     shape.always_has(found);
                 }
@@ -159,7 +168,7 @@ mod tests {
         Shape::read(&Value::parse(json).unwrap()).unwrap()
     }
     fn pick(shape_json: &str, json: &str) -> Option<String> {
-        shape(shape_json).pick(&Value::parse(json).unwrap()).map(|value| value.json())
+        shape(shape_json).pick(&Value::parse(json).unwrap(), 1000).map(|value| value.json())
     }
 
     #[test]
@@ -171,6 +180,15 @@ mod tests {
         assert_eq!(pick(user, r#"{"used":5,"name":{"secret":1}}"#), None);
         assert_eq!(pick(r#"{"list":{"literal":"a"}}"#, r#"["a","b"]"#), None);
         assert_eq!(pick(r#"{"either":["text",{"object":{"a":"number"}}]}"#, r#"{"a":1,"b":2}"#).unwrap(), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_little_json_cannot_become_a_lot() {
+        let fields = (0..20).map(|n| format!(r#""{n}":{{"maybe":"text"}}"#)).collect::<Vec<_>>().join(",");
+        let many = format!("[{}]", vec!["{}"; 100].join(","));
+        let shape = shape(&format!(r#"{{"list":{{"object":{{{fields}}}}}}}"#));
+        assert!(shape.pick(&Value::parse(&many).unwrap(), 10_000).is_none());
+        assert!(shape.pick(&Value::parse(&many).unwrap(), 1_000_000).is_some());
     }
 
     #[test]

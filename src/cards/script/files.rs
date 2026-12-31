@@ -18,6 +18,9 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 use windows::core::w;
 
 const LARGEST_FILE: u64 = 1 << 20;
+/// Of what a widget gets from it, and from one line.
+const MOST_PICKED: usize = 2 << 20;
+const LARGEST_RECORD: usize = 16 << 10;
 /// Longer lines are skipped.
 const LONGEST_LINE: usize = 16 << 20;
 /// Of what's new, for one look at all the files of a need.
@@ -205,7 +208,7 @@ pub fn json(pattern: &Pattern, shape: &Shape, folders: Folders) -> Result<Value,
         return Err("The file is too large.".into());
     }
     let json = std::str::from_utf8(&text).ok().and_then(Value::parse).ok_or("The file isn’t valid JSON.")?;
-    shape.pick(&json).ok_or("The file doesn’t have what this widget needs.".into())
+    shape.pick(&json, MOST_PICKED).ok_or("The file doesn’t have what this widget needs.".into())
 }
 
 /// Finds the newest record in files that programs add lines to.
@@ -331,7 +334,7 @@ impl Newest {
         if !self.always_has.iter().all(|part| text.contains(part)) {
             return;
         }
-        let Some(record) = Value::parse(text).and_then(|json| self.shape.pick(&json)) else { return };
+        let Some(record) = Value::parse(text).and_then(|json| self.shape.pick(&json, LARGEST_RECORD)) else { return };
         let time = self.time(&record);
         if time <= latest && seen.best.as_ref().is_none_or(|best| time > self.time(best)) {
             seen.best = Some(record);

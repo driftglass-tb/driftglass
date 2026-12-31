@@ -9,6 +9,7 @@ use crate::AnyResult;
 use rquickjs::{CatchResultExt, Context, Function, Module, Object, Runtime};
 use std::io::{Read, Write};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -104,6 +105,8 @@ pub struct Worker {
     /// Since when it's been busy with a request, and how long that may take.
     busy: Arc<Mutex<Option<(Instant, Duration)>>>,
     has_answered: bool,
+    /// It stopped, or said something that isn't an answer.
+    is_broken: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -113,6 +116,8 @@ impl Worker {
         let (requests, waiting) = channel::<String>();
         let busy = Arc::new(Mutex::new(None));
         let is_busy = busy.clone();
+        let is_broken = Arc::new(AtomicBool::new(false));
+        let broke = is_broken.clone();
         std::thread::spawn(move || {
             let mut is_fine = write(&mut output, &script).is_ok();
             while let Ok(request) = waiting.recv() {
@@ -120,6 +125,7 @@ impl Worker {
                     .then(|| write(&mut output, &request).ok().and_then(|()| read(&mut input, LONGEST_ANSWER)))
                     .flatten();
                 is_fine = answer.is_some();
+                broke.store(!is_fine, Ordering::Relaxed);
                 *is_busy.lock().unwrap() = None;
                 send(match answer.map(|answer| Value::parse(&answer)) {
                     Some(Some(answer)) => match answer.get("error") {
@@ -131,7 +137,7 @@ impl Worker {
                 });
             }
         });
-        Ok(Self { sandbox, requests, busy, has_answered: false })
+        Ok(Self { sandbox, requests, busy, has_answered: false, is_broken })
     }
 
     /// Not if it's still busy with the last one.
@@ -151,7 +157,8 @@ impl Worker {
 
     /// Stops it if it takes too long. That's also an answer.
     pub fn check(&self) {
-        if self.busy.lock().unwrap().is_some_and(|(since, longest)| since.elapsed() > longest) {
+        let is_late = self.busy.lock().unwrap().is_some_and(|(since, longest)| since.elapsed() > longest);
+        if is_late || self.is_broken.load(Ordering::Relaxed) {
             self.sandbox.stop();
         }
     }
