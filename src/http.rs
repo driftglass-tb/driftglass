@@ -5,7 +5,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::NetworkManagement::IpHelper::{GetBestRoute2, MIB_IPFORWARD_ROW2};
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetBestRoute2, GetIfEntry2, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
+};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Networking::WinSock::SOCKADDR_INET;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
@@ -154,8 +156,11 @@ fn is_near(address: IpAddr) -> bool {
             IpAddr::V6(_) => route.NextHop.Ipv6.sin6_addr.u.Byte == [0; 16],
         }
     };
-    // A VPN can also be direct, but then for much more than one network.
-    is_direct && route.DestinationPrefix.PrefixLength >= if address.is_ipv4() { 16 } else { 48 }
+    // A VPN is direct too, for everything that goes through it. A cable or Wi-Fi isn't.
+    let mut interface = MIB_IF_ROW2 { InterfaceLuid: route.InterfaceLuid, ..Default::default() };
+    let is_known = unsafe { GetIfEntry2(&mut interface) }.is_ok();
+    let is_network = !is_known || [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211].contains(&interface.Type);
+    is_direct && (is_network || route.DestinationPrefix.PrefixLength >= if address.is_ipv4() { 16 } else { 48 })
 }
 
 /// Not this PC, the local network, or something with a special meaning.
