@@ -91,6 +91,7 @@ test('a widget says exactly what it needs', () => {
     [{ before: 'const options = { every: 5 };', needs: 'now: clock(options)' }, /has to be a constant/],
     [{ needs: 'data: http.get("https://example.com/{city}", number)', view: '({ data }) => show(data, (n) => text(n))' }, /isn’t one of the settings/],
     [{ before: 'const options = ({ every: 5 }); options.every = 10;', needs: 'now: clock(options)' }, /has to be a constant/],
+    [{ needs: 'now: clock(), city: setting.choice("City", ["a"])', view: '({ now, city: _city }) => { interface A { [_city]: 5 } const a: A = { a: 5 }; return text(now + a.a); }' }, /isn’t used|must refer|must have/],
     [{ needs: 'now: clock(), cpu: clock()', view: '({ now, cpu: _other }) => { const a: typeof _other = 5; return text(now + a); }' }, /“cpu” isn’t used/],
     [{ needs: 'now: clock(), cpu: clock()', view: '({ now, cpu: _other }) => text(now)' }, /“cpu” isn’t used/],
     [{ needs: 'data: http.get("http://example.com/", number)', view: '({ data }) => show(data, (n) => text(n))' }, /not assignable/],

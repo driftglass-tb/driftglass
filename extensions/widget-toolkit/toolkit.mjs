@@ -64,9 +64,11 @@ function create(name) {
 async function tryOut(folder) {
   if (!existsSync(join(folder, 'widget.ts'))) throw new Error('There is no widget.ts in this folder.');
   // For the editor. Not over something of the user with the same name.
-  const isOurs = path => readFileSync(path, 'utf8').startsWith('/** What a widget can import from "driftglass".') && !lstatSync(path).isSymbolicLink();
+  const isOurs = path => readFileSync(path, 'utf8').startsWith('/** What a widget can import from "driftglass".');
   const editor = join(folder, types);
-  if (!existsSync(editor) || isOurs(editor)) copyFileSync(join(here, types), editor);
+  // Also not through a link, whether or not that leads to something.
+  const there = lstatSync(editor, { throwIfNoEntry: false });
+  if (!there || (there.isFile() && isOurs(editor))) copyFileSync(join(here, types), editor);
   let isShown = false;
   const again = () => {
     if (!build(folder) || isShown) return;

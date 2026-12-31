@@ -265,7 +265,8 @@ function isUsed(ts, checker, name, body) {
   if (!ts.isIdentifier(name)) return name.elements.some(part => part.name && isUsed(ts, checker, part.name, body));
   const symbol = checker.getSymbolAtLocation(name);
   const uses = node => {
-    if (ts.isTypeNode(node)) return false; // there's nothing left of that when it runs
+    // There's nothing left of those when it runs.
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return false;
     if (ts.isShorthandPropertyAssignment(node) && checker.getShorthandAssignmentValueSymbol(node) === symbol) return true;
     if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === symbol) return true;
     return ts.forEachChild(node, uses) ?? false;
@@ -295,7 +296,7 @@ function evaluate(ts, checker, node, known = new Map()) {
   const size = value => {
     if (typeof value === 'string') return value.length + 1;
     if (value === null || typeof value !== 'object') return 1;
-    if (!sizes.has(value)) sizes.set(value, Object.values(value).reduce((sum, part) => sum + size(part), 1));
+    if (!sizes.has(value)) sizes.set(value, Object.entries(value).reduce((sum, [name, part]) => sum + name.length + size(part), 1));
     return sizes.get(value);
   };
   if (size(found) > mostParts) throw new Mistake(node, 'This is too much.');
