@@ -4,6 +4,8 @@
 //! it needs, and only shows that: there's no code in it.
 
 mod card;
+mod controls;
+mod drawing;
 mod expression;
 pub mod script;
 mod sources;
@@ -18,24 +20,30 @@ use crate::start::catalog::sha256;
 use crate::start::extensions;
 use crate::surface::Surface;
 use crate::{AnyResult, peek, settings};
+use script::saved::Saved;
 use script::worker::{Answer, Worker};
 use script::{Need, Package};
 use card::{Align, Color, Element, Kind, Text};
 use sources::Source;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 use value::Value;
-use view::Painter;
+use view::{Painter, Placed, Use};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -51,6 +59,12 @@ const PADDING: f32 = 14.0;
 /// Above the docks.
 const FIRST_GAP: (f32, f32) = (10.0, 80.0);
 const TICK_MS: u32 = 1000;
+/// The screen is about to show something new, for what moves.
+const WM_FRAME: u32 = WM_APP + 2;
+
+/// Whether something moves, and whether the last `WM_FRAME` was handled.
+static IS_MOVING: AtomicBool = AtomicBool::new(false);
+static IS_HANDLED: AtomicBool = AtomicBool::new(true);
 
 /// From a background thread: there's something in `Card::arrivals`.
 const WM_ARRIVED: u32 = WM_APP + 1;
@@ -89,8 +103,23 @@ struct Card {
     items: Vec<Element>,
     /// Only for widgets with a script, which makes the items.
     worker: Option<Worker>,
-    /// There's new data that the script hasn't had, because it was busy.
-    is_waiting: bool,
+    needs: Value,
+    saved: Option<Saved>,
+    /// There's something in `saved` that isn't in its file yet.
+    is_unsaved: bool,
+    /// What the script hasn't had yet: names of data that changed, and what was clicked.
+    changes: Vec<String>,
+    events: Vec<Value>,
+    /// Our own settings of the widget are shown, instead of what's in it.
+    in_settings: bool,
+    settings_error: Option<String>,
+    /// What's on the screen, and how it's used.
+    placed: Vec<Placed>,
+    usage: Use,
+    /// What the inputs started with, to notice another value.
+    given: HashMap<String, String>,
+    /// The first half of a character that's being typed.
+    half: Option<u16>,
     /// What's wrong with the file as it is now, and with filling in the data.
     file_error: Option<String>,
     data_error: Option<String>,
@@ -188,7 +217,17 @@ pub fn run(which: &str) -> AnyResult<()> {
             data: Vec::new(),
             items: Vec::new(),
             worker: None,
-            is_waiting: false,
+            needs: Value::Null,
+            saved: None,
+            is_unsaved: false,
+            changes: Vec::new(),
+            events: Vec::new(),
+            in_settings: false,
+            settings_error: None,
+            placed: Vec::new(),
+            usage: Use::default(),
+            given: HashMap::new(),
+            half: None,
             file_error: None,
             data_error: None,
             glass,
@@ -209,9 +248,12 @@ pub fn run(which: &str) -> AnyResult<()> {
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message); // for what's typed
             DispatchMessageW(&message);
         }
-        CARD.take();
+        if let Some(card) = CARD.take() {
+            card.save();
+        }
         Ok(())
     }
 }
@@ -250,36 +292,88 @@ fn first_position() -> AnyResult<(i32, i32)> {
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_FRAME => {
+            IS_HANDLED.store(true, Ordering::Relaxed);
+            with_card(|card| {
+                if card.refresh_sources() {
+                    card.update();
+                }
+            });
+        }
         WM_TIMER => with_card(Card::tick),
         WM_ARRIVED => with_card(Card::arrived),
         // It can be dragged by any part of it.
-        WM_NCHITTEST => return LRESULT(HTCAPTION as isize),
+        WM_NCHITTEST => {
+            let mut over = false;
+            with_card(|card| over = card.is_over_control(point(lp)));
+            return LRESULT(if over { HTCLIENT } else { HTCAPTION } as isize);
+        }
+        WM_MOUSEMOVE => with_card(|card| card.mouse_moved(point(lp), wp.0 & MK_LBUTTON.0 as usize != 0)),
+        WM_MOUSELEAVE => with_card(Card::mouse_left),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
+        WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
+        WM_CAPTURECHANGED => with_card(|card| card.usage.pressed = None),
+        WM_CHAR => with_card(|card| card.typed(wp.0 as u16)),
+        WM_KEYDOWN => {
+            let mut is_used = false;
+            with_card(|card| is_used = card.key(VIRTUAL_KEY(wp.0 as u16)));
+            if !is_used && wp.0 == VK_ESCAPE.0 as usize {
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
+        }
         WM_NCLBUTTONDBLCLK => {}
         WM_MOVE => with_card(Card::place_glass),
         // Maybe on a monitor with another scale.
         WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => with_card(Card::draw),
         WM_DPICHANGED => {}
-        WM_NCRBUTTONUP => show_menu(hwnd),
-        WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => {
-            let _ = unsafe { DestroyWindow(hwnd) };
-        }
+        WM_NCRBUTTONUP | WM_RBUTTONUP => show_menu(hwnd),
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
 }
 
+/// Until nothing moves anymore. Timers aren't regular enough for this.
+fn send_frames(hwnd: HWND) {
+    IS_MOVING.store(true, Ordering::Relaxed);
+    let hwnd = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        while IS_MOVING.load(Ordering::Relaxed) {
+            // Waits for the next one. Without a screen it doesn't.
+            if unsafe { DwmFlush() }.is_err() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if IS_HANDLED.swap(false, Ordering::Relaxed) {
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_FRAME, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    });
+}
+
+fn point(lp: LPARAM) -> (i32, i32) {
+    (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32)
+}
+
 fn show_menu(hwnd: HWND) {
+    let mut has_settings = false;
+    with_card(|card| has_settings = card.has_settings());
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let mut at = POINT::default();
+        if has_settings {
+            let _ = AppendMenuW(menu, MF_STRING, 2, w!("Settings"));
+        }
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Close"));
         let _ = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(hwnd); // or it wouldn't close with a click elsewhere
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, None, hwnd, None);
         let _ = DestroyMenu(menu);
-        if chosen.as_bool() {
-            let _ = DestroyWindow(hwnd);
+        match chosen.0 {
+            1 => {
+                let _ = DestroyWindow(hwnd);
+            }
+            2 => with_card(Card::open_settings),
+            _ => {}
         }
     }
 }
@@ -308,6 +402,21 @@ impl Card {
                 }
             }
         }
+        is_changed |= self.refresh_sources();
+        if let Some(worker) = &self.worker {
+            worker.check();
+        }
+        if std::mem::take(&mut self.is_unsaved) {
+            self.save();
+        }
+        if is_changed {
+            self.update();
+        }
+    }
+
+    /// Whether there's something new.
+    fn refresh_sources(&mut self) -> bool {
+        let mut is_changed = false;
         for source in &mut self.sources {
             let (hwnd, version, name) = (self.hwnd.0 as isize, self.version, source.name.clone());
             let arrivals = self.arrivals.0.clone();
@@ -315,17 +424,13 @@ impl Card {
                 let _ = arrivals.send(Arrived { version, what: What::Data(name, data) });
                 let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
             };
-            if let Some(data) = source.refresh(send) {
+            if let Some(data) = source.refresh(self.saved.as_ref(), send) {
+                self.changes.push(source.name.clone());
                 store(&mut self.data, &source.name, data);
                 is_changed = true;
             }
         }
-        if let Some(worker) = &self.worker {
-            worker.check();
-        }
-        if is_changed {
-            self.update();
-        }
+        is_changed
     }
 
     /// The card is then only for its size and what it needs.
@@ -333,18 +438,34 @@ impl Card {
         let Package { manifest, script } = Package::read(folder)?;
         let needs = manifest.get("needs");
         let sources = sources::read_needs(needs)?;
+        // Every widget its own, so that they can't reach each other.
+        let name = sha256(folder.to_string_lossy().as_bytes()).map_err(|error| error.message())?;
+        let name = &name[..32];
+        self.save();
+        let saved = Saved::load(name, needs)?;
         let version = self.version + 1;
         let (hwnd, arrivals) = (self.hwnd.0 as isize, self.arrivals.0.clone());
         let send = move |answer| {
             let _ = arrivals.send(Arrived { version, what: What::View(answer) });
             let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_ARRIVED, WPARAM(0), LPARAM(0)) };
         };
-        // Every widget its own, so that they can't reach each other.
-        let name = sha256(folder.to_string_lossy().as_bytes()).map_err(|error| error.message())?;
-        let worker = Worker::start(&format!("Driftglass.{}", &name[..32]), script, send);
+        let worker = Worker::start(&format!("Driftglass.{name}"), script, send);
         self.worker = Some(worker.map_err(|error| format!("The widget can’t be started: {error}"))?);
+        self.needs = needs.clone();
         let Value::Object(needs) = needs else { return Ok(()) };
-        self.data = needs.iter().filter(|(_, need)| Need::can_fail(need)).map(|(name, _)| (name.clone(), script::loading())).collect();
+        let loading = needs.iter().filter(|(_, need)| Need::can_fail(need));
+        self.data = loading.map(|(name, _)| (name.clone(), script::loading())).collect();
+        self.data.extend(saved.for_script());
+        self.changes = self.data.iter().map(|(name, _)| name.clone()).collect();
+        self.events.clear();
+        self.show_settings(saved.is_incomplete());
+        self.saved = Some(saved);
+        let is_moving = sources.iter().any(Source::is_fast);
+        if is_moving && !IS_MOVING.load(Ordering::Relaxed) {
+            send_frames(self.hwnd);
+        } else {
+            IS_MOVING.store(is_moving, Ordering::Relaxed);
+        }
         self.card = Value::object([("driftglass", Value::object([("size", manifest.get("size").clone())]))]);
         (self.sources, self.version, self.file_error, self.data_error) = (sources, version, None, None);
         Ok(())
@@ -382,8 +503,9 @@ impl Card {
             }
             match what {
                 What::Data(name, data) => {
-                    if let Some(source) = self.sources.iter_mut().find(|source| source.name == name) {
-                        source.arrived();
+                    let source = self.sources.iter_mut().find(|source| source.name == name);
+                    if source.is_some_and(Source::arrived) {
+                        self.changes.push(name.clone());
                         store(&mut self.data, &name, data);
                         self.update();
                     }
@@ -392,12 +514,16 @@ impl Card {
                     if let Some(worker) = &mut self.worker {
                         worker.answered();
                     }
-                    match answer.and_then(|view| card::from_view(&view)) {
+                    let answer = answer.and_then(|answer| {
+                        self.store(answer.get("saved"))?;
+                        card::from_view(&answer)
+                    });
+                    match answer {
                         Ok(items) => (self.items, self.data_error) = (items, None),
                         Err(error) => self.data_error = Some(error),
                     }
                     self.draw();
-                    if self.is_waiting {
+                    if !self.changes.is_empty() || !self.events.is_empty() {
                         self.update();
                     }
                 }
@@ -408,7 +534,16 @@ impl Card {
     /// Fills in the data and draws it.
     fn update(&mut self) {
         if let Some(worker) = &mut self.worker {
-            self.is_waiting = !worker.ask(&Value::Object(self.data.clone()));
+            let is_new = |(name, _): &&(String, Value)| self.changes.contains(name);
+            let data = Value::Object(self.data.iter().filter(is_new).cloned().collect());
+            if worker.ask(&Value::object([("data", data), ("events", Value::List(self.events.clone()))])) {
+                self.changes.clear();
+                self.events.clear();
+            }
+            // Otherwise it's busy, and gets this with the next one.
+            if !self.items.is_empty() && !self.in_settings {
+                return; // there's nothing new to draw until it answers
+            }
         } else if self.card != Value::Null {
             match card::build(&self.card, &Value::Object(self.data.clone())) {
                 Ok(items) => (self.items, self.data_error) = (items, None),
@@ -432,8 +567,11 @@ impl Card {
         };
         let mut placed = Vec::new();
         let inside = width - 2.0 * PADDING;
-        let mut bottom = self.painter.place(&self.items, (PADDING, PADDING), inside, &mut placed)?;
-        if let Some(error) = self.file_error.as_ref().or(self.data_error.as_ref()) {
+        let settings = self.in_settings.then(|| self.settings_view());
+        let items = settings.as_ref().unwrap_or(&self.items);
+        let mut bottom = self.painter.place(items, (PADDING, PADDING), inside, &mut placed)?;
+        let error = if self.in_settings { None } else { self.data_error.as_ref() };
+        if let Some(error) = self.file_error.as_ref().or(error).or(self.settings_error.as_ref()) {
             let text = Text {
                 text: error.clone(),
                 size: 11.5,
@@ -444,10 +582,11 @@ impl Card {
                 wrap: true,
             };
             let error = [Element { spacing: 0.0, kind: Kind::Text(text) }];
-            let top = if self.items.is_empty() { bottom } else { bottom + 8.0 };
+            let top = if items.is_empty() { bottom } else { bottom + 8.0 };
             bottom = self.painter.place(&error, (PADDING, top), inside, &mut placed)?;
         }
 
+        self.show_controls(placed);
         let scale = monitor.dpi as f32 / 96.0;
         let screen = monitor.bounds;
         let height = ((bottom + PADDING).max(least) * scale).ceil() as i32;
@@ -458,7 +597,7 @@ impl Card {
         self.target.paint(&surface, monitor.dpi as f32, |target| {
             target.fill(whole, DOCK_RADIUS, &tint);
             target.outline(whole, DOCK_RADIUS, &EDGE_LINE);
-            self.painter.paint(target, &placed);
+            self.painter.paint(target, &self.placed, &self.usage);
         })?;
 
         // It grows upwards, so that it stays above the docks, and stays on the screen.

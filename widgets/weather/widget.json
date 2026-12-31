@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "id": "weather",
+  "title": "Weather",
+  "version": "1.0",
+  "size": "small",
+  "needs": {
+    "city": {
+      "type": "setting.text",
+      "title": "City",
+      "default": "Amsterdam"
+    },
+    "unit": {
+      "type": "setting.choice",
+      "title": "Temperature",
+      "options": [
+        "metric",
+        "imperial"
+      ]
+    },
+    "key": {
+      "type": "setting.secret",
+      "title": "Key from openweathermap.org"
+    },
+    "weather": {
+      "type": "http.get",
+      "address": "https://api.openweathermap.org/data/2.5/weather?q={city}&units={unit}&appid={key}",
+      "shape": {
+        "object": {
+          "name": "text",
+          "weather": {
+            "list": {
+              "object": {
+                "description": "text"
+              }
+            }
+          },
+          "main": {
+            "object": {
+              "temp": "number",
+              "feels_like": "number",
+              "humidity": "number"
+            }
+          }
+        }
+      },
+      "every": 600
+    },
+    "more": {
+      "type": "link",
+      "address": "https://openweathermap.org/"
+    }
+  }
+}

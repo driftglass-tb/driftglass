@@ -1,13 +1,16 @@
 //! Places and draws what's in a card. All lengths are in DIPs.
 
-use super::card::{Align, Color, Element, Kind, Text, Width};
+use super::card::{Action, Align, Canvas, Color, Element, Input, Kind, Text, Width};
+use super::drawing::{self, Paint};
 use crate::accent::Accent;
-use crate::canvas::{TEXT, Target, grey, rect};
+use crate::canvas::{TEXT, Target, grey, inset, rect};
+use crate::start::field::Field;
+use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{HSTRING, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 const COLUMN_GAP: f32 = 12.0;
 const EMPHASIS_PADDING: f32 = 10.0;
@@ -15,6 +18,10 @@ const PROGRESS_HEIGHT: f32 = 5.0;
 const GRAPH_HEIGHT: f32 = 52.0;
 /// The graph has room for this many values, with the newest on the right.
 const GRAPH_VALUES: usize = 60;
+
+const CONTROL_HEIGHT: f32 = 32.0;
+const CONTROL_PADDING: f32 = 12.0;
+const CONTROL_RADIUS: f32 = 6.0;
 
 const TRACK: D2D1_COLOR_F = grey(1.0, 0.13);
 const EMPHASIS: D2D1_COLOR_F = grey(1.0, 0.055);
@@ -25,17 +32,62 @@ enum Shape {
     Box,
     Progress(f32, D2D1_COLOR_F),
     Graph(Vec<f32>, D2D1_COLOR_F),
+    /// The rest is with the control.
+    Button(IDWriteTextLayout, bool),
+    Input,
+    /// With how much larger it's shown.
+    Canvas(Vec<drawing::Shape>, f32),
 }
 
 pub struct Placed {
-    area: D2D_RECT_F,
+    pub area: D2D_RECT_F,
     shape: Shape,
+    pub control: Option<Control>,
+}
+
+/// Something that can be used, and not only looked at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    Button(Action),
+    Input(Input),
+    Canvas {
+        /// From its own lengths to ours.
+        scale: f32,
+        press: Option<f64>,
+        moves: Option<f64>,
+        key: Option<f64>,
+    },
+}
+
+/// How the controls are being used, by their place among all of them.
+#[derive(Default)]
+pub struct Use {
+    pub hover: Option<usize>,
+    pub pressed: Option<usize>,
+    pub focus: Option<usize>,
+    /// Shown for the keyboard only.
+    pub shows_focus: bool,
+    /// What's typed in the inputs, by name.
+    pub fields: HashMap<String, Field>,
 }
 
 pub struct Painter {
     factory: ID2D1Factory,
     write: IDWriteFactory,
     accent: Accent,
+}
+
+/// One line of ordinary text.
+fn label(text: &str) -> Text {
+    Text {
+        text: text.into(),
+        size: 13.0,
+        bold: false,
+        subtle: false,
+        color: Color::Default,
+        align: Align::Left,
+        wrap: false,
+    }
 }
 
 impl Painter {
@@ -58,7 +110,7 @@ impl Painter {
                 y += item.spacing;
             }
             let mut add = |height: f32, shape| {
-                placed.push(Placed { area: rect(left, y, left + width, y + height), shape });
+                placed.push(Placed { area: rect(left, y, left + width, y + height), shape, control: None });
                 y + height
             };
             y = match &item.kind {
@@ -81,7 +133,7 @@ impl Painter {
                 Kind::Container { items, emphasis: true } => {
                     let behind = placed.len();
                     let area = rect(left, y, left + width, y);
-                    placed.push(Placed { area, shape: Shape::Box });
+                    placed.push(Placed { area, shape: Shape::Box, control: None });
                     let inside = (left + EMPHASIS_PADDING, y + EMPHASIS_PADDING);
                     let room = (width - 2.0 * EMPHASIS_PADDING).max(0.0);
                     let bottom = self.place(items, inside, room, placed)? + EMPHASIS_PADDING;
@@ -96,6 +148,29 @@ impl Painter {
                         x += width + COLUMN_GAP;
                     }
                     lowest
+                }
+                Kind::Button { text, does, wide, .. } => {
+                    let own = self.button_width(text)?;
+                    let taken = if *wide { width } else { own.min(width) };
+                    let layout = self.layout(&label(text), (taken - 2.0 * CONTROL_PADDING).max(0.0))?;
+                    let area = rect(left, y, left + taken, y + CONTROL_HEIGHT);
+                    let shape = Shape::Button(layout, matches!(item.kind, Kind::Button { primary: true, .. }));
+                    placed.push(Placed { area, shape, control: Some(Control::Button(does.clone())) });
+                    area.bottom
+                }
+                Kind::Input(input) => {
+                    let area = rect(left, y, left + width, y + CONTROL_HEIGHT);
+                    placed.push(Placed { area, shape: Shape::Input, control: Some(Control::Input(input.clone())) });
+                    area.bottom
+                }
+                Kind::Canvas(Canvas { width: own, height, shapes, press, moves, key }) => {
+                    let scale = width / own;
+                    let area = rect(left, y, left + width, y + height * scale);
+                    let control = Control::Canvas { scale, press: *press, moves: *moves, key: *key };
+                    // One that does nothing with it is for moving the window.
+                    let control = (press.is_some() || moves.is_some() || key.is_some()).then_some(control);
+                    placed.push(Placed { area, shape: Shape::Canvas(shapes.clone(), scale), control });
+                    area.bottom
                 }
             };
         }
@@ -147,9 +222,18 @@ impl Painter {
                     sum
                 }
                 Kind::Progress(..) | Kind::Graph(..) => 60.0,
+                Kind::Button { text, .. } => self.button_width(text)?,
+                Kind::Input(_) => 120.0,
+                Kind::Canvas(canvas) => canvas.width,
             });
         }
         Ok(widest)
+    }
+
+    fn button_width(&self, text: &str) -> Result<f32> {
+        let mut size = DWRITE_TEXT_METRICS::default();
+        unsafe { self.layout(&label(text), f32::MAX)?.GetMetrics(&mut size) }?;
+        Ok(size.width.ceil() + 1.0 + 2.0 * CONTROL_PADDING)
     }
 
     fn layout(&self, text: &Text, width: f32) -> Result<IDWriteTextLayout> {
@@ -191,8 +275,13 @@ impl Painter {
         }
     }
 
-    pub fn paint(&self, target: &Target, placed: &[Placed]) {
-        for Placed { area, shape } in placed {
+    /// `usage` is of the controls.
+    pub fn paint(&self, target: &Target, placed: &[Placed], usage: &Use) {
+        let mut index = 0;
+        for Placed { area, shape, control } in placed {
+            let this = control.as_ref().map(|_| index);
+            index += this.map_or(0, |_| 1);
+            let is = |other: Option<usize>| this.is_some() && this == other;
             match shape {
                 Shape::Text(layout, color) => unsafe {
                     target.brush.SetColor(color);
@@ -214,8 +303,97 @@ impl Painter {
                     target.fill(*area, 6.0, &grey(0.0, 0.2));
                     let _ = self.graph(target, *area, values, color);
                 }
+                Shape::Button(layout, primary) => {
+                    let level = match (is(usage.pressed), is(usage.hover)) {
+                        (true, _) => 0.06,
+                        (_, true) => 0.17,
+                        _ => 0.11,
+                    };
+                    let accent = self.accent.color();
+                    let strength = if is(usage.hover) || is(usage.pressed) { 0.85 } else { 1.0 };
+                    let back = if *primary { D2D1_COLOR_F { a: strength, ..accent } } else { grey(1.0, level) };
+                    target.fill(*area, CONTROL_RADIUS, &back);
+                    // Dark on a light accent, or it can't be read.
+                    let light = 0.3 * accent.r + 0.59 * accent.g + 0.11 * accent.b;
+                    let color = if *primary && light > 0.55 { grey(0.05, 1.0) } else { TEXT };
+                    let mut size = DWRITE_TEXT_METRICS::default();
+                    unsafe {
+                        let _ = layout.GetMetrics(&mut size);
+                        target.brush.SetColor(&color);
+                        let y = area.top + (CONTROL_HEIGHT - size.height) / 2.0;
+                        let at = Vector2 { X: area.left + CONTROL_PADDING, Y: y };
+                        let options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+                        target.render.DrawTextLayout(at, layout, &target.brush, options);
+                    }
+                }
+                Shape::Input => {
+                    if let Some(Control::Input(input)) = control {
+                        let _ = self.input(target, *area, input, usage.fields.get(&input.name), is(usage.focus));
+                    }
+                }
+                Shape::Canvas(shapes, scale) => {
+                    unsafe {
+                        target.render.PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        let (x, y) = (area.left, area.top);
+                        let place = Matrix3x2 { M11: *scale, M12: 0.0, M21: 0.0, M22: *scale, M31: x, M32: y };
+                        target.render.SetTransform(&place);
+                        let color = |paint| match paint {
+                            Paint::Named(color) => self.color(color, TEXT),
+                            Paint::Subtle => grey(1.0, SUBTLE),
+                            Paint::Exact(color) => color,
+                        };
+                        let factories = (&self.factory, &self.write);
+                        let _ = drawing::paint(&target.render, &target.brush, factories, shapes, color);
+                        target.render.SetTransform(&Matrix3x2::identity());
+                        target.render.PopAxisAlignedClip();
+                    }
+                }
+            }
+            if usage.shows_focus && is(usage.focus) {
+                target.outline(inset(*area, -2.0), CONTROL_RADIUS + 2.0, &TEXT);
             }
         }
+    }
+
+    fn input(
+        &self,
+        target: &Target,
+        area: D2D_RECT_F,
+        input: &Input,
+        field: Option<&Field>,
+        is_focused: bool,
+    ) -> Result<()> {
+        target.fill(area, CONTROL_RADIUS, &grey(0.0, 0.25));
+        target.outline(area, CONTROL_RADIUS, &grey(1.0, 0.16));
+        if is_focused {
+            let line = rect(area.left + 3.0, area.bottom - 2.0, area.right - 3.0, area.bottom);
+            target.fill(line, 1.0, &self.accent.color());
+        }
+        let (typed, caret) = field.map_or((input.value.as_str(), 0), |field| (field.text.as_str(), field.caret));
+        let dots = |text: &str| "•".repeat(text.chars().count());
+        let shown = if input.is_secret { dots(typed) } else { typed.to_string() };
+        let before = if input.is_secret { dots(&typed[..caret]) } else { typed[..caret].to_string() };
+        let is_hint = typed.is_empty();
+        let layout = self.layout(&label(if is_hint { &input.hint } else { &shown }), f32::MAX)?;
+        let inside = rect(area.left + 10.0, area.top, area.right - 10.0, area.bottom);
+        let (mut x, mut y, mut hit) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        unsafe {
+            let at = before.encode_utf16().count() as u32;
+            layout.HitTestTextPosition(if is_hint { 0 } else { at }, false, &mut x, &mut y, &mut hit)?;
+            // So that the caret is always in sight.
+            let moved = if is_focused { (x - (inside.right - inside.left) + 2.0).max(0.0) } else { 0.0 };
+            let top = area.top + (CONTROL_HEIGHT - hit.height) / 2.0;
+            target.render.PushAxisAlignedClip(&inside, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.brush.SetColor(&grey(1.0, if is_hint { 0.45 } else { 1.0 }));
+            let at = Vector2 { X: inside.left - moved, Y: top };
+            target.render.DrawTextLayout(at, &layout, &target.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            if is_focused {
+                let x = inside.left - moved + x;
+                target.fill(rect(x, top, x + 1.0, top + hit.height), 0.0, &TEXT);
+            }
+            target.render.PopAxisAlignedClip();
+        }
+        Ok(())
     }
 
     fn graph(&self, target: &Target, area: D2D_RECT_F, values: &[f32], color: &D2D1_COLOR_F) -> Result<()> {

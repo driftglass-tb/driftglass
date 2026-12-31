@@ -108,7 +108,9 @@ Details that matter:
   browser. A widget never reads the clipboard.
 - **Web:** `https://` only, at most every 5 seconds and 1 MB. No cookies or Windows sign-in. Redirects aren't
   followed. The address that it really connects to can't be this PC or on the local network, whether
-  `needs` has a name or a number.
+  `needs` has a name or a number. That also means that it doesn't use a proxy.
+- **Settings** are ours: right-click a widget to fill them in. A widget can read them, but not change them.
+  Secrets are encrypted by Windows for this user.
 - **Files:** only JSON, only reading, and only below `{home}`, `{appdata}` or `{localappdata}`, on a drive of
   this PC. The part before the first `*` or date is the folder that was approved, and needs at least one
   name. Links and junctions below it aren't followed, and the opened file has to be in it before it's read.
@@ -133,8 +135,8 @@ TypeScript with everything strict, and without the ways around it:
 **These rules help developers. Users don't depend on them**, because a compiler has mistakes that someone
 could use. What protects users is the next part.
 
-The view has the elements that cards have, plus buttons, inputs, scrolling, images from the package, and
-`canvas` for drawing freely. An HTML-like way of writing can be added later, with the same result.
+The view has the elements that cards have, plus buttons, inputs, and `canvas` for drawing freely. Scrolling,
+images from the package and an HTML-like way of writing can be added later.
 
 ## Running it
 
@@ -276,7 +278,8 @@ scripts come first.
 It stays possible: the same source could become a DLL that runs in the same locked-down process, with the
 same needs and signature. The reason to do it would be a real widget that can't keep up. The test is a
 canvas with 1000 moving shapes: if a script can't do 60 frames a second on an ordinary laptop, look at
-WebAssembly first, and then at DLLs. DLLs made by other compilers are never loaded.
+WebAssembly first, and then at DLLs. The first measurement, in step 2, was 60 frames a second, with half of
+one processor core. DLLs made by other compilers are never loaded.
 
 ## Order
 
@@ -285,7 +288,7 @@ Each step works by itself, and ends with something to try.
 1. ✅ **Running a script.** QuickJS in the locked-down process, `needs` with `clock`, `system` and `files`, and
    the view. Only in debug builds. *Done when* the usage widget works without Node.js, and a hostile script
    can't open a file that isn't open to every app, reach the web, start a program or hang Driftglass.
-2. **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
+2. ✅ **The rest of `needs`,** buttons, inputs and `canvas`. *Done when* a clock, a weather widget with a key and
    a small game work, and the canvas has been measured.
 3. **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
    a widget with only the documentation.
@@ -300,5 +303,5 @@ exe 1 MB larger.
 To try it, in a debug build:
 
 ```powershell
-cargo run -- --card "script:$PWD\widgets\usage"
+cargo run -- --card "script:$PWD\widgets\usage" # or clock, weather or snake
 ```

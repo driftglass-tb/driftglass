@@ -1,5 +1,6 @@
 //! The data that a card asks for, in its `driftglass` part.
 
+use super::script::saved::Saved;
 use super::script::{self, Need, files, shape};
 use super::value::Value;
 use crate::http;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 /// How many values the graphs show.
 const HISTORY: usize = 60;
+const FASTEST_WEB: Duration = Duration::from_secs(5);
 
 pub struct Source {
     pub name: String,
@@ -18,6 +20,9 @@ pub struct Source {
     every: Duration,
     /// When to get it again. Nothing while it's on its way.
     due: Option<Instant>,
+    /// When it was last asked for, and whether the settings changed since.
+    asked: Option<Instant>,
+    is_old: bool,
 }
 
 enum From {
@@ -53,32 +58,37 @@ pub fn read(card: &Value, extension: Option<&str>) -> Result<Vec<Source>, String
         // At most a day, which also keeps it within what a `Duration` can be.
         let every = source.get("every").number().unwrap_or(60.0).clamp(fastest, 86_400.0);
         let every = Duration::from_secs_f64(every);
-        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()) })
+        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false })
     };
     sources.iter().map(read).collect()
 }
 
 /// What a widget with a script needs.
 pub fn read_needs(needs: &Value) -> Result<Vec<Source>, String> {
-    let Value::Object(needs) = needs else { return Err("The widget doesn’t say what it needs.".into()) };
+    script::check(needs)?;
+    let Value::Object(needs) = needs else { return Ok(Vec::new()) };
     let read = |(name, need): &(String, Value)| {
         let (need, every) = Need::read(need).map_err(|error| format!("“{name}”: {error}"))?;
         let system = matches!(need, Need::Cpu | Need::Memory | Need::Disks).then(|| Box::new(System::new()));
         let from = From::Need(Arc::new(Mutex::new(need)), system);
-        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()) })
+        Ok(Source { name: name.clone(), from, every, due: Some(Instant::now()), asked: None, is_old: false })
     };
     if needs.len() > script::MOST_NEEDS {
         return Err("The widget needs too many things.".into());
     }
-    needs.iter().map(read).collect()
+    needs.iter().filter(|(_, need)| Need::is_fetched(need)).map(read).collect()
 }
 
 impl Source {
     /// Gets new data if it's time: right away, or later through `send` from another thread.
-    pub fn refresh(&mut self, send: impl FnOnce(Value) + Send + 'static) -> Option<Value> {
-        if self.due.is_none_or(|due| Instant::now() < due) {
-            return None;
-        }
+    /// `saved` is what a widget with a script has in its settings.
+    pub fn refresh(&mut self, saved: Option<&Saved>, send: impl FnOnce(Value) + Send + 'static) -> Option<Value> {
+        // Frames aren't exactly as long, and one that's a little early still counts.
+        let early = if self.is_fast() { self.every / 4 } else { Duration::ZERO };
+        let now = Instant::now();
+        let due = self.due.filter(|due| now + early >= *due)?;
+        // Without losing the time that it was late, unless it was much.
+        let next = (due + self.every).max(now);
         match &mut self.from {
             From::System(system) => {
                 self.due = Some(Instant::now() + self.every);
@@ -111,8 +121,16 @@ impl Source {
                     ])),
                     Need::Disks => Some(field("disks")),
                     Need::Json(..) | Need::Newest(_) => None,
+                    Need::Web(request) => match saved.ok_or(String::new()).and_then(|saved| request.filled(saved)) {
+                        Ok(request) => {
+                            (self.due, self.asked, self.is_old) = (None, Some(Instant::now()), false);
+                            std::thread::spawn(move || send(script::state(request.get())));
+                            return None;
+                        }
+                        Err(error) => Some(script::state(Err(error))),
+                    },
                 };
-                self.due = now.is_some().then(|| Instant::now() + self.every);
+                self.due = now.is_some().then_some(next);
                 if now.is_none() {
                     let need = need.clone();
                     std::thread::spawn(move || {
@@ -128,8 +146,35 @@ impl Source {
         }
     }
 
-    pub fn arrived(&mut self) {
-        self.due = Some(Instant::now() + self.every);
+    /// To get it again if it depends on one of those settings. Whether it does.
+    pub fn settings_changed(&mut self, changed: &[String]) -> bool {
+        let From::Need(need, _) = &self.from else { return false };
+        let is_web = need.try_lock().is_ok_and(
+            |need| matches!(&*need, Need::Web(request) if request.holes().iter().any(|hole| changed.contains(hole))),
+        );
+        if is_web && self.due.is_none() {
+            self.is_old = true; // it's still on its way, with the old ones
+        } else if is_web {
+            self.due = Some(self.soonest());
+        }
+        is_web
+    }
+
+    /// Never faster than it could be anyway.
+    fn soonest(&self) -> Instant {
+        let now = Instant::now();
+        self.asked.map_or(now, |asked| (asked + FASTEST_WEB).max(now))
+    }
+
+    /// Of a clock for something that moves.
+    pub fn is_fast(&self) -> bool {
+        self.every < Duration::from_secs(1)
+    }
+
+    /// Whether what arrived is still wanted.
+    pub fn arrived(&mut self) -> bool {
+        self.due = Some(if self.is_old { self.soonest() } else { Instant::now() + self.every });
+        !std::mem::take(&mut self.is_old)
     }
 }
 

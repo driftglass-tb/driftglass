@@ -6,7 +6,10 @@
   "version": "1.0",
   "size": "wide",
   "needs": {
-    "now": { "type": "clock", "every": 30 },
+    "now": {
+      "type": "clock",
+      "every": 30
+    },
     "claude": {
       "type": "files.json",
       "path": "{home}/.claude/usage-cache.json",
@@ -15,8 +18,26 @@
           "fetchedAt": "time",
           "rate_limits": {
             "object": {
-              "five_hour": { "maybe": { "object": { "used_percentage": "percent", "resets_at": { "maybe": "time" } } } },
-              "seven_day": { "maybe": { "object": { "used_percentage": "percent", "resets_at": { "maybe": "time" } } } }
+              "five_hour": {
+                "maybe": {
+                  "object": {
+                    "used_percentage": "percent",
+                    "resets_at": {
+                      "maybe": "time"
+                    }
+                  }
+                }
+              },
+              "seven_day": {
+                "maybe": {
+                  "object": {
+                    "used_percentage": "percent",
+                    "resets_at": {
+                      "maybe": "time"
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -31,21 +52,75 @@
           "timestamp": "time",
           "payload": {
             "object": {
-              "type": { "literal": "token_count" },
+              "type": {
+                "literal": "token_count"
+              },
               "rate_limits": {
                 "either": [
                   {
                     "object": {
-                      "limit_id": { "maybe": { "literal": "codex" } },
-                      "primary": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } },
-                      "secondary": { "maybe": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } } }
+                      "limit_id": {
+                        "maybe": {
+                          "literal": "codex"
+                        }
+                      },
+                      "primary": {
+                        "object": {
+                          "used_percent": "percent",
+                          "resets_at": {
+                            "maybe": "time"
+                          },
+                          "window_minutes": {
+                            "maybe": "number"
+                          }
+                        }
+                      },
+                      "secondary": {
+                        "maybe": {
+                          "object": {
+                            "used_percent": "percent",
+                            "resets_at": {
+                              "maybe": "time"
+                            },
+                            "window_minutes": {
+                              "maybe": "number"
+                            }
+                          }
+                        }
+                      }
                     }
                   },
                   {
                     "object": {
-                      "limit_id": { "maybe": { "literal": "codex" } },
-                      "primary": { "maybe": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } } },
-                      "secondary": { "object": { "used_percent": "percent", "resets_at": { "maybe": "time" }, "window_minutes": { "maybe": "number" } } }
+                      "limit_id": {
+                        "maybe": {
+                          "literal": "codex"
+                        }
+                      },
+                      "primary": {
+                        "maybe": {
+                          "object": {
+                            "used_percent": "percent",
+                            "resets_at": {
+                              "maybe": "time"
+                            },
+                            "window_minutes": {
+                              "maybe": "number"
+                            }
+                          }
+                        }
+                      },
+                      "secondary": {
+                        "object": {
+                          "used_percent": "percent",
+                          "resets_at": {
+                            "maybe": "time"
+                          },
+                          "window_minutes": {
+                            "maybe": "number"
+                          }
+                        }
+                      }
                     }
                   }
                 ]
