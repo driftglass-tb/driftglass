@@ -16,7 +16,9 @@ const DOCK_MARGIN: f32 = 10.0;
 /// Room above the dock for the name of the hovered item.
 const DOCK_LABEL_SPACE: f32 = 38.0;
 /// Gap between a corner dock and the side of the screen, and between docks.
-const DOCK_GAP: f32 = 10.0;
+pub const DOCK_GAP: f32 = 10.0;
+/// How high the docks reach above the bottom of the screen.
+pub const DOCK_SPACE: f32 = DOCK_HEIGHT + DOCK_MARGIN;
 const DOCK_TRAY_WIDTH: f32 = 36.0;
 const METER_WIDTH: f32 = 78.0;
 const WEATHER_WIDTH: f32 = 112.0;

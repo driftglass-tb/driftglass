@@ -61,8 +61,8 @@ pub const AGAIN: &str = "--again";
 
 /// In DIPs.
 const PADDING: f32 = 14.0;
-/// Above the docks.
-const FIRST_GAP: (f32, f32) = (10.0, 80.0);
+/// Beside the edge of the screen and other widgets.
+const FIRST_GAP: f32 = 10.0;
 const TICK_MS: u32 = 1000;
 
 /// Of what a widget can do, at most on one page.
@@ -364,16 +364,16 @@ fn first_position() -> AnyResult<(i32, i32)> {
     let monitor = Monitor::get(unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) })
         .ok_or("Could not find the monitor.")?;
     let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
-    let mut left = monitor.bounds.left + pixels(FIRST_GAP.0);
+    let mut left = monitor.bounds.left + pixels(FIRST_GAP);
     let mut other = None;
     while let Ok(hwnd) = unsafe { FindWindowExW(None, other, CLASS, PCWSTR::null()) } {
         let mut area = RECT::default();
         if unsafe { GetWindowRect(hwnd, &mut area) }.is_ok() {
-            left = left.max(area.right + pixels(FIRST_GAP.0));
+            left = left.max(area.right + pixels(FIRST_GAP));
         }
         other = Some(hwnd);
     }
-    Ok((left, monitor.bounds.bottom - pixels(FIRST_GAP.1)))
+    Ok((left, monitor.bounds.bottom - monitor.above_docks()))
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

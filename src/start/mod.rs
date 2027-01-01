@@ -17,7 +17,7 @@ mod view;
 
 use crate::accent::Accent;
 use crate::glass::{Glass, GlassMaker};
-use crate::layout::Layout;
+use crate::layout::DOCK_GAP;
 use crate::monitor::Monitor;
 use crate::{app_windows, icons, peek};
 use crate::settings::{self, Style};
@@ -707,10 +707,8 @@ impl Menu {
         let screen = monitor.bounds;
         let below = match settings::load_style() {
             Style::Bar => monitor.bar_height(),
-            Style::Dock => {
-                let dock = Layout::dock(monitor.width(), 0);
-                pixels(dock.height - dock.panel.top)
-            }
+            // The gap above them is added below.
+            Style::Dock => monitor.above_docks() - pixels(DOCK_GAP),
         };
         let left = (screen.left + screen.right - pixels(WIDTH)) / 2;
         let mut bottom = screen.bottom - below;

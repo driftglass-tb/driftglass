@@ -145,6 +145,7 @@ fn saver(name: &str) -> Option<fn(f64)> {
         "timerSound" => |value| save_timer_sound(value != 0.0),
         "calendarFolded" => |value| save_calendar_folded(value != 0.0),
         "aimSpeed" => |value| save_aim_speed(value as u32),
+        "dockSize" => |value| save_dock_size(value as u32),
         "glassTint" => |value| save_glass_tint(value as u32),
         _ => return None,
     })
