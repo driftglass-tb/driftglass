@@ -14,7 +14,7 @@ use crate::start::field::Field;
 use crate::touch::{self, Keyboard};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, ClientToScreen, IntersectRect, MonitorFromWindow, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, IntersectRect, MonitorFromWindow, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WHEEL_DELTA, WM_CLOSE,
@@ -218,29 +218,27 @@ impl Card {
         }
     }
 
-    /// Moves the window up while what's typed in is behind the on-screen keyboard.
+    /// Moves the window up while what's used is behind the on-screen keyboard.
     pub fn rise(&mut self) {
         let mut window = RECT::default();
         if unsafe { GetWindowRect(self.hwnd, &mut window) }.is_err() {
             return;
         }
-        let monitor = Monitor::get(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) });
-        // It can be on another screen, or next to this.
-        let covered = self.keyboard.as_ref().and_then(Keyboard::area).filter(|covered| {
-            let is_here = |screen: RECT| unsafe { IntersectRect(&mut RECT::default(), covered, &screen) }.as_bool();
-            monitor.as_ref().is_some_and(|monitor| is_here(monitor.bounds))
-                && covered.left < window.right
-                && window.left < covered.right
-        });
+        let scale = scale(self.hwnd);
         let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
-        let field = self.usage.focus.and_then(|focus| controls.nth(focus));
-        let field = field.filter(|placed| matches!(placed.control, Some(Control::Input(_))));
-        let raised = covered.zip(field).map_or(0, |(covered, field)| {
-            let scale = scale(self.hwnd);
-            let mut at = POINT { x: 0, y: ((field.area.bottom + 8.0) * scale) as i32 };
-            let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
-            (at.y + self.raised - covered.top).max(0)
+        // Where it is when the window isn't moved up.
+        let field = self.usage.focus.and_then(|focus| controls.nth(focus)).map(|placed| RECT {
+            left: window.left + (placed.area.left * scale) as i32,
+            top: window.top + self.raised + (placed.area.top * scale) as i32,
+            right: window.left + (placed.area.right * scale) as i32,
+            bottom: window.top + self.raised + ((placed.area.bottom + 8.0) * scale) as i32,
         });
+        // That can also be somewhere else, or on another screen.
+        let is_over = |keyboard: &RECT, field: &RECT| unsafe { IntersectRect(&mut RECT::default(), keyboard, field) }.as_bool();
+        let raised = match (self.keyboard.as_ref().and_then(Keyboard::area), field) {
+            (Some(keyboard), Some(field)) if is_over(&keyboard, &field) => field.bottom - keyboard.top,
+            _ => 0,
+        };
         let by = raised - std::mem::replace(&mut self.raised, raised);
         if by != 0 {
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
@@ -396,6 +394,7 @@ impl Card {
                     };
                     (self.usage.focus, self.usage.shows_focus) = (Some(next), true);
                     self.reveal(next);
+                    self.rise();
                 }
             }
             (VK_RETURN | VK_SPACE, Some(Control::Button(action))) => self.act(action.clone()),
