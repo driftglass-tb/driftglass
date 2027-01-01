@@ -1,5 +1,7 @@
 //! Monitors, and reserving space on them for the full-width bar.
 
+use crate::layout::{DOCK_GAP, DOCK_SPACE};
+use crate::settings::{self, Style};
 use crate::{taskbar, tray};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
@@ -9,6 +11,10 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 /// Bar height at 100% scaling, for monitors without a Windows taskbar.
 const DEFAULT_HEIGHT: i32 = 48;
+/// The docks get smaller on screens whose shorter side is less than this, in DIPs.
+const ROOMY: f32 = 900.0;
+/// At this they're as high as the Windows taskbar.
+const SMALLEST_DOCKS: f32 = 0.8;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Monitor {
@@ -37,6 +43,25 @@ impl Monitor {
     /// In DIPs.
     pub fn width(&self) -> f32 {
         self.to_dips(self.bounds.right - self.bounds.left)
+    }
+
+    /// The same monitor with the scaling that the docks have on it. Small screens, such as
+    /// of a laptop at 150%, get smaller ones. `percent` is what was chosen on top of that.
+    pub fn for_docks(self, percent: u32) -> Self {
+        let RECT { left, top, right, bottom } = self.bounds;
+        let shorter = self.to_dips((right - left).min(bottom - top));
+        let fit = (shorter / ROOMY).clamp(SMALLEST_DOCKS, 1.0);
+        let dpi = (self.dpi as f32 * fit * percent as f32 / 100.0).round() as u32;
+        Self { dpi, ..self }
+    }
+
+    /// How far above the bottom of the screen something has to be to clear the docks, in pixels.
+    pub fn above_docks(self) -> i32 {
+        let docks = match settings::load_style() {
+            Style::Dock => self.for_docks(settings::dock_size()),
+            Style::Bar => self,
+        };
+        ((DOCK_SPACE + DOCK_GAP) * docks.dpi as f32 / 96.0).round() as i32
     }
 
     /// Our bar's height: the same as the Windows taskbar it replaces.
@@ -94,5 +119,26 @@ impl Reservation {
             ..Default::default()
         };
         tray::step_aside(|| unsafe { SHAppBarMessage(message, &mut data) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dock_dpi(width: i32, height: i32, dpi: u32, percent: u32) -> u32 {
+        let bounds = RECT { left: -width, top: 0, right: 0, bottom: height };
+        Monitor { handle: HMONITOR::default(), bounds, dpi }.for_docks(percent).dpi
+    }
+
+    #[test]
+    fn docks_are_smaller_on_small_screens() {
+        assert_eq!(dock_dpi(3440, 1440, 96, 100), 96);
+        assert_eq!(dock_dpi(1920, 1080, 96, 100), 96);
+        assert_eq!(dock_dpi(3840, 2160, 192, 100), 192, "4K at 200% has as much room as 1080p");
+        assert_eq!(dock_dpi(1920, 1080, 144, 100), 115, "a laptop at 150%");
+        assert_eq!(dock_dpi(1080, 1920, 144, 100), 115, "turned on its side");
+        assert_eq!(dock_dpi(1366, 768, 144, 100), 115, "but not without end");
+        assert_eq!(dock_dpi(3440, 1440, 96, 125), 120);
     }
 }

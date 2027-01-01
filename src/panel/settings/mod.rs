@@ -78,6 +78,7 @@ struct Options {
     timer_sound: bool,
     start_menu: bool,
     aim_speed: u32,
+    dock_size: u32,
     glass_tint: u32,
     has_glass: bool,
     calendar_folded: bool,
@@ -93,6 +94,7 @@ impl Options {
             timer_sound: settings::timer_sound(),
             start_menu: settings::own_start_menu(),
             aim_speed: settings::aim_speed(),
+            dock_size: settings::dock_size(),
             glass_tint: settings::glass_tint(),
             has_glass: settings::transparency_effects(),
             calendar_folded: settings::calendar_folded(),
@@ -187,6 +189,7 @@ impl App for Settings {
                 // Shown at once, and saved after it.
                 match name {
                     "aimSpeed" => self.options.aim_speed = value as u32,
+                    "dockSize" => self.options.dock_size = value as u32,
                     "glassTint" => self.options.glass_tint = value as u32,
                     _ => {}
                 }
@@ -348,6 +351,11 @@ impl Settings {
 
     fn docks(&self) -> Vec<Part> {
         let options = &self.options;
+        let size = row([
+            slider((70.0, 130.0), options.dock_size as f32, "Dock size", |value| Message::Set("dockSize", value.round() as f64)).ignores_wheel(),
+            text(format!("{}%", options.dock_size)).width(40.0).text_align(Align::End),
+        ]);
+        let size = setting("Dock size", "100% suits the screen: docks are already smaller on small ones", size.width(260.0));
         let tint = row([
             slider((20.0, 95.0), options.glass_tint as f32, "Glass darkness", |value| Message::Set("glassTint", value as f64)).ignores_wheel(),
             text(format!("{}%", options.glass_tint)).width(34.0).text_align(Align::End),
@@ -370,6 +378,7 @@ impl Settings {
         let opening = setting("Opening over a maximized app", "How fast the mouse has to head for the middle dock", ease.width(260.0));
         vec![
             Part::Setting(self.layouts(), "layout style taskbar"),
+            Part::Setting(size.disabled(!is_dock), "scale big small height taskbar icons"),
             Part::Setting(setting("Glass darkness", no_glass, tint.width(260.0)).disabled(!options.has_glass), "appearance transparency tint colour opacity"),
             Part::Setting(opening.disabled(!is_dock), "speed mouse sensitivity"),
             Part::Setting(time.disabled(!is_dock), "clock video"),

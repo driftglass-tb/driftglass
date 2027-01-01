@@ -45,6 +45,7 @@ fn capture() -> Value {
         ("timerSound", Value::Bool(now.timer_sound)),
         ("startMenu", Value::Bool(now.start_menu)),
         ("aimSpeed", Value::Number(now.aim_speed as f64)),
+        ("dockSize", Value::Number(now.dock_size as f64)),
         ("glassTint", Value::Number(now.glass_tint as f64)),
         ("calendarFolded", Value::Bool(now.calendar_folded)),
         (
@@ -64,8 +65,10 @@ struct Changes {
     hotkey: Option<(u32, u32)>,
 }
 
-const NAMES: [&str; 8] =
-    ["fullWidth", "login", "fullscreenTime", "timerSound", "startMenu", "aimSpeed", "glassTint", "calendarFolded"];
+const NAMES: [&str; 9] = [
+    "fullWidth", "login", "fullscreenTime", "timerSound", "startMenu", "aimSpeed", "dockSize", "glassTint",
+    "calendarFolded",
+];
 
 /// Everything is checked before anything is changed.
 fn read(data: &Value) -> Result<Changes, String> {

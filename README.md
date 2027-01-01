@@ -226,7 +226,8 @@ Right-click a dock and choose **Driftglass settings**. They open in a window of 
 with a search, and everything you change is saved and applied at once:
 
 - **General**: starting at login, updates, and the shortcut for the Windows taskbar.
-- **Docks**: floating or full-width, how dark the glass is and how easily they open.
+- **Docks**: floating or full-width, how big they are, how dark the glass is and how easily they open.
+  They're already smaller on small screens, such as a laptop at 150% scaling.
 - **Start menu** and **Extensions**.
 - **Notifications & timers**: the calendar and the alarm sound.
 - **Profiles & backup**: save setups under a name, or export them to a file.

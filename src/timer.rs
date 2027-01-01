@@ -39,8 +39,8 @@ const BUTTONS_TOP: f32 = 117.0;
 /// The big button when something has finished, and the small ones under it.
 const MAIN: (f32, f32, f32, f32) = (MIDDLE - 54.0, 86.0, MIDDLE + 54.0, 120.0);
 const LOW_BUTTONS_TOP: f32 = 127.0;
-/// Where the first timer appears: just above the clock dock.
-const FIRST_GAP: (f32, f32) = (10.0, 80.0);
+/// From the first timer to the side of the screen. It appears just above the clock dock.
+const FIRST_GAP: f32 = 10.0;
 
 const TICK_MS: u32 = 200;
 /// How long it draws attention to itself after a part ends.
@@ -274,8 +274,8 @@ fn first_position() -> AnyResult<POINT> {
         let monitor = monitor_at(cursor).ok_or("Could not find the monitor.")?;
         let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
         place = Some(POINT {
-            x: monitor.bounds.right - pixels(SIZE + FIRST_GAP.0),
-            y: monitor.bounds.bottom - pixels(SIZE + FIRST_GAP.1),
+            x: monitor.bounds.right - pixels(SIZE + FIRST_GAP),
+            y: monitor.bounds.bottom - pixels(SIZE) - monitor.above_docks(),
         });
     }
     let mut place = place.unwrap_or_default();

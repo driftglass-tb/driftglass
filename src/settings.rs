@@ -21,6 +21,7 @@ const TIMER_X: PCWSTR = w!("TimerX");
 const TIMER_Y: PCWSTR = w!("TimerY");
 const AIM_SPEED: PCWSTR = w!("AimSpeed");
 const GLASS_TINT: PCWSTR = w!("GlassTint");
+const DOCK_SIZE: PCWSTR = w!("DockSize");
 const HOTKEY: PCWSTR = w!("Hotkey");
 const RADIOS_BEFORE: PCWSTR = w!("RadiosBeforeAirplane");
 const CALENDAR_FOLDED: PCWSTR = w!("CalendarFolded");
@@ -107,6 +108,14 @@ pub fn glass_tint() -> u32 {
 }
 pub fn save_glass_tint(percent: u32) {
     write(GLASS_TINT, percent);
+}
+
+/// How big the docks are, in percent of what suits the screen.
+pub fn dock_size() -> u32 {
+    read(DOCK_SIZE).unwrap_or(100).clamp(70, 130)
+}
+pub fn save_dock_size(percent: u32) {
+    write(DOCK_SIZE, percent);
 }
 
 /// Which kinds of radio to turn back on after aeroplane mode, as bits.

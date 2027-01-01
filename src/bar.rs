@@ -202,6 +202,8 @@ struct Bar {
     /// Windows' transparency effects are on.
     transparency: bool,
     glass_tint: u32,
+    /// In percent of what suits the screen.
+    dock_size: u32,
     accent: Accent,
     hotkey: Hotkey,
     _glass_maker: Option<GlassMaker>,
@@ -246,7 +248,7 @@ struct Bar {
     in_preview: Option<Instant>,
     /// Its button was clicked, so no preview until the mouse has been elsewhere.
     preview_muted: Option<String>,
-    /// The monitor we're on.
+    /// The monitor we're on, with the scaling of the docks.
     monitor: Option<Monitor>,
     last_under_mouse: HMONITOR,
     reservation: Reservation,
@@ -330,6 +332,7 @@ pub fn create() -> AnyResult<HWND> {
             preview_muted: None,
             transparency: settings::transparency_effects(),
             glass_tint: settings::glass_tint(),
+            dock_size: settings::dock_size(),
             accent: Accent::load(),
             hotkey,
             _glass_maker: glass_maker,
@@ -736,7 +739,7 @@ impl Bar {
                 Some(current) if !settled || self.drag.is_some() || (self.any_out() && !self.pinned) => current.handle,
                 _ => under_mouse,
             };
-            let monitor = Monitor::get(handle);
+            let monitor = self.look_at(handle);
             if monitor != self.monitor {
                 self.move_to(monitor);
             }
@@ -1090,6 +1093,12 @@ impl Bar {
         self.docks.iter().any(Dock::is_out)
     }
 
+    /// The bar is as high as the Windows taskbar, so only the docks have a size of their own.
+    fn look_at(&self, handle: HMONITOR) -> Option<Monitor> {
+        let monitor = Monitor::get(handle)?;
+        Some(if self.style == Style::Dock { monitor.for_docks(self.dock_size) } else { monitor })
+    }
+
     fn move_to(&mut self, monitor: Option<Monitor>) {
         self.end_drag();
         self.preview.hide();
@@ -1209,7 +1218,7 @@ impl Bar {
         }
         self.last_cursor = cursor;
         let handle = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
-        let Some(monitor) = Monitor::get(handle) else { return };
+        let Some(monitor) = self.look_at(handle) else { return };
         if self.docks[MAIN].is_out() && self.monitor.is_some_and(|current| current.handle == handle) {
             return; // already where the mouse is
         }
@@ -1239,6 +1248,9 @@ impl Bar {
         start::set_enabled(settings::own_start_menu() && !USING_WINDOWS_TASKBAR.get());
         self.fullscreen_time = settings::fullscreen_time();
         self.glass_tint = settings::glass_tint();
+        self.dock_size = settings::dock_size();
+        // Already now, or the docks would close and open again as on another monitor.
+        self.monitor = self.monitor.and_then(|monitor| self.look_at(monitor.handle));
         self.aim.min_speed = settings::aim_speed() as f32;
         self.redraw_all();
     }

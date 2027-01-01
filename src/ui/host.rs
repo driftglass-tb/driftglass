@@ -56,8 +56,6 @@ pub enum Place {
 }
 
 const SIDE_GAP: f32 = 10.0;
-/// Leaves room for the docks.
-const BOTTOM_GAP: f32 = 80.0;
 /// The smallest that a window can be made.
 const MIN_SIZE: (f32, f32) = (720.0, 420.0);
 /// As 0x00BBGGRR, the same as `Theme::back` without glass.
@@ -1591,7 +1589,7 @@ unsafe fn create_window(spec: &Spec, owner: Option<HWND>) -> AnyResult<(HWND, f3
         let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
         let screen = monitor.bounds;
         let is_window = spec.place == Place::Window;
-        let room = screen.bottom - screen.top - pixels(BOTTOM_GAP + SIDE_GAP);
+        let room = screen.bottom - screen.top - monitor.above_docks() - pixels(SIDE_GAP);
         let width = pixels(spec.width).min(screen.right - screen.left - 2 * pixels(SIDE_GAP));
         let height = pixels(spec.height).min(room);
 
@@ -1600,7 +1598,7 @@ unsafe fn create_window(spec: &Spec, owner: Option<HWND>) -> AnyResult<(HWND, f3
             Place::Right => screen.right - pixels(SIDE_GAP) - width,
             Place::Window => (screen.left + screen.right - width) / 2,
         };
-        let lowest = screen.bottom - pixels(BOTTOM_GAP) - height;
+        let lowest = screen.bottom - monitor.above_docks() - height;
         let top = if is_window { (screen.top + pixels(SIDE_GAP) + lowest) / 2 } else { lowest };
 
         let instance = GetModuleHandleW(None)?.into();
