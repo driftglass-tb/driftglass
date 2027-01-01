@@ -11,11 +11,14 @@ use super::{Card, store};
 use crate::monitor::Monitor;
 use crate::start::act;
 use crate::start::field::Field;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use crate::touch::{self, Keyboard};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, ClientToScreen, IntersectRect, MonitorFromWindow, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WHEEL_DELTA, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WHEEL_DELTA, WM_CLOSE,
+};
 
 /// Before the name of a setting, for its input.
 const SETTING: &str = "setting/";
@@ -166,22 +169,83 @@ impl Card {
 
     /// `at` is a place on the screen.
     pub fn wheel(&mut self, (x, y): (i32, i32), turned: i16) {
-        let mut at = POINT { x, y };
-        if !unsafe { ScreenToClient(self.hwnd, &mut at) }.as_bool() {
-            return;
-        }
-        let scale = scale(self.hwnd);
-        let place = (at.x as f32 / scale, at.y as f32 / scale);
-        let Some(part) = self.placed.iter().position(|placed| placed.scroll().is_some() && contains(&placed.area, place))
-        else {
-            return;
-        };
+        let Some(part) = self.scrolls_at((x, y)) else { return };
         self.scroll(part, -turned as f32 / WHEEL_DELTA as f32 * NOTCH);
+        let mut at = POINT { x, y };
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut at) };
         // Something else can be under it now.
         let hover = self.control_at((at.x, at.y)).map(|(index, _)| index);
         if hover != self.usage.hover {
             self.usage.hover = hover;
             self.draw();
+        }
+    }
+
+    /// The part at a place on the screen, in `placed`, if there's more in it than is shown.
+    pub fn scrolls_at(&self, (x, y): (i32, i32)) -> Option<usize> {
+        let mut at = POINT { x, y };
+        if !unsafe { ScreenToClient(self.hwnd, &mut at) }.as_bool() {
+            return None;
+        }
+        let scale = scale(self.hwnd);
+        let at = (at.x as f32 / scale, at.y as f32 / scale);
+        let can_scroll = |placed: &Placed| placed.scroll().is_some_and(|scroll| scroll.hidden > 0.0);
+        self.placed.iter().position(|placed| can_scroll(placed) && contains(&placed.area, at))
+    }
+
+    /// A finger is there on the screen. It scrolls, except on something that it can drag.
+    pub fn touched(&mut self, (x, y): (i32, i32)) {
+        let mut at = POINT { x, y };
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut at) };
+        let at = (at.x, at.y);
+        let control = self.control_at(at).and_then(|(index, _)| self.control(index));
+        let is_dragged = self.bar_at(at).is_some() || matches!(control, Some(Control::Canvas { moves: Some(_), .. }));
+        let part = self.scrolls_at((x, y)).filter(|_| !is_dragged);
+        self.swiped = part.and_then(|part| self.placed[part].scroll()).map(|scroll| (scroll.name.clone(), y));
+        let _ = if self.swiped.is_some() { touch::watch_swipes(self.hwnd) } else { touch::ignore_swipes(self.hwnd) };
+    }
+
+    /// `y` is on the screen.
+    pub fn swipe(&mut self, y: i32, is_new: bool) {
+        let Some((name, before)) = &mut self.swiped else { return };
+        let by = *before - y;
+        *before = y;
+        let part = self.placed.iter().position(|placed| placed.scroll().is_some_and(|scroll| scroll.name == *name));
+        if let Some(part) = part
+            && !is_new
+        {
+            self.scroll(part, by as f32 / scale(self.hwnd));
+        }
+    }
+
+    /// Moves the window up while what's typed in is behind the on-screen keyboard.
+    pub fn rise(&mut self) {
+        let mut window = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut window) }.is_err() {
+            return;
+        }
+        let monitor = Monitor::get(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) });
+        // It can be on another screen, or next to this.
+        let covered = self.keyboard.as_ref().and_then(Keyboard::area).filter(|covered| {
+            let is_here = |screen: RECT| unsafe { IntersectRect(&mut RECT::default(), covered, &screen) }.as_bool();
+            monitor.as_ref().is_some_and(|monitor| is_here(monitor.bounds))
+                && covered.left < window.right
+                && window.left < covered.right
+        });
+        let mut controls = self.placed.iter().filter(|placed| placed.control.is_some());
+        let field = self.usage.focus.and_then(|focus| controls.nth(focus));
+        let field = field.filter(|placed| matches!(placed.control, Some(Control::Input(_))));
+        let raised = covered.zip(field).map_or(0, |(covered, field)| {
+            let scale = scale(self.hwnd);
+            let mut at = POINT { x: 0, y: ((field.area.bottom + 8.0) * scale) as i32 };
+            let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
+            (at.y + self.raised - covered.top).max(0)
+        });
+        let by = raised - std::mem::replace(&mut self.raised, raised);
+        if by != 0 {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
+            let _ = unsafe { SetWindowPos(self.hwnd, None, window.left, window.top - by, 0, 0, flags) };
+            self.place_glass(); // `WM_MOVE` can't, while this is used
         }
     }
 
@@ -252,6 +316,13 @@ impl Card {
             self.happened(function, [x, y].map(|length| Value::Number((length / scale) as f64)));
         }
         self.draw();
+        if touch::is_touch()
+            && let Some(Control::Input(_)) = self.focused()
+            && let Some(keyboard) = &self.keyboard
+        {
+            keyboard.show();
+            self.rise(); // if it was already there, for another one
+        }
     }
 
     pub fn mouse_up(&mut self, at: (i32, i32)) {
