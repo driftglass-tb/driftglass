@@ -175,6 +175,8 @@ let clicks = 0;
 view: () => button(`Clicked ${clicks}`, () => { clicks++; }),
 ```
 
+A finger scrolls a `scroll`, except on a canvas in it with `onMove`: that gets the finger.
+
 A canvas is as wide as there's room for, and has its own lengths: 324 wide if you leave it out, and 140 fits a small
 widget.
 

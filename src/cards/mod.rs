@@ -18,6 +18,7 @@ use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
 use crate::start::extensions;
 use crate::surface::Surface;
+use crate::touch::{self, Keyboard};
 use crate::{AnyResult, peek, settings};
 use script::saved::Saved;
 use script::trust::{self, Blocked, Origin, Remembered};
@@ -36,7 +37,7 @@ use value::Value;
 use view::{Painter, Placed, Use};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -44,6 +45,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE};
+use windows::Win32::UI::Input::Touch::GESTURENOTIFYSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -70,6 +72,8 @@ const LINES: usize = 6;
 const BLOCKED: &str = "Driftglass has blocked this widget, because something is wrong with it.";
 /// The screen is about to show something new, for what moves.
 const WM_FRAME: u32 = WM_APP + 2;
+/// The on-screen keyboard came or went.
+const WM_KEYBOARD: u32 = WM_APP + 3;
 
 /// Whether something moves, and whether the last `WM_FRAME` was handled.
 static IS_MOVING: AtomicBool = AtomicBool::new(false);
@@ -142,6 +146,12 @@ struct Card {
     scrolled: HashMap<String, f32>,
     /// The bar that's being dragged, by the name of its part, and where on it.
     dragged: Option<(String, f32)>,
+    /// The part that a finger scrolls, by its name, and how far it was followed on the screen.
+    swiped: Option<(String, i32)>,
+    /// Missing if Windows doesn't have it.
+    keyboard: Option<Keyboard>,
+    /// How far the window is moved up for the on-screen keyboard, in pixels.
+    raised: i32,
     /// What the inputs started with, to notice another value.
     given: HashMap<String, String>,
     /// The first half of a character that's being typed.
@@ -297,6 +307,9 @@ fn show(which: &str, at: Option<(i32, i32)>) -> AnyResult<()> {
             usage: Use::default(),
             scrolled: HashMap::new(),
             dragged: None,
+            swiped: None,
+            keyboard: Keyboard::new(hwnd, WM_KEYBOARD).ok(),
+            raised: 0,
             given: HashMap::new(),
             half: None,
             file_error: None,
@@ -391,14 +404,40 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // It can be dragged by any part of it.
         WM_NCHITTEST => {
             let mut over = false;
-            with_card(|card| over = card.is_over_control(point(lp)));
+            // Only what's inside gets swipes, so that's what a part that scrolls is.
+            with_card(|card| over = card.is_over_control(point(lp)) || card.scrolls_at(point(lp)).is_some());
             return LRESULT(if over { HTCLIENT } else { HTCAPTION } as isize);
         }
         WM_MOUSEMOVE => with_card(|card| card.mouse_moved(point(lp), wp.0 & MK_LBUTTON.0 as usize != 0)),
         // This one has a place on the screen, and not in the window.
         WM_MOUSEWHEEL => with_card(|card| card.wheel(point(lp), (wp.0 >> 16) as i16)),
         WM_MOUSELEAVE => with_card(Card::mouse_left),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with_card(|card| card.mouse_down(point(lp))),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let (x, y) = point(lp);
+            let mut at = POINT { x, y };
+            let _ = unsafe { ClientToScreen(hwnd, &mut at) };
+            let mut is_used = true;
+            with_card(|card| is_used = card.is_over_control((at.x, at.y)));
+            if is_used || touch::is_touch() {
+                with_card(|card| card.mouse_down((x, y)));
+            } else {
+                // Between what's in a part that scrolls, a mouse drags the card like elsewhere.
+                let place = LPARAM(((at.y as u16 as isize) << 16) | at.x as u16 as isize);
+                return unsafe { DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), place) };
+            }
+        }
+        WM_GESTURENOTIFY => {
+            let place = unsafe { &*(lp.0 as *const GESTURENOTIFYSTRUCT) };
+            with_card(|card| card.touched((place.ptsLocation.x as i32, place.ptsLocation.y as i32)));
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        }
+        WM_GESTURE => {
+            let Some((y, is_new)) = touch::swipe(lp) else {
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            };
+            with_card(|card| card.swipe(y, is_new));
+        }
+        WM_KEYBOARD => with_card(Card::rise),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),
         WM_CAPTURECHANGED => with_card(|card| (card.usage.pressed, card.dragged) = (None, None)),
         WM_CHAR => with_card(|card| card.typed(wp.0 as u16)),
@@ -413,7 +452,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_MOVE => with_card(Card::place_glass),
         // Maybe on a monitor with another scale.
         WM_EXITSIZEMOVE => {
-            with_card(Card::draw);
+            with_card(|card| {
+                card.raised = 0; // this is where it's wanted now
+                card.draw();
+            });
             remember_place(hwnd);
         }
         WM_DISPLAYCHANGE => with_card(Card::draw),
@@ -809,11 +851,12 @@ impl Card {
             self.painter.paint(target, &self.placed, &self.usage);
         })?;
 
-        // It grows upwards, so that it stays above the docks, and stays on the screen.
+        // It grows upwards, so that it stays above the docks, and stays on the
+        // screen, except for what's moved off it by the on-screen keyboard.
         let mut area = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut area) }?;
         let left = area.left.min(screen.right - surface.width).max(screen.left);
-        let top = (area.bottom - height).min(screen.bottom - height).max(screen.top);
+        let top = (area.bottom - height).min(screen.bottom - height).max(screen.top - self.raised);
         surface.present(self.hwnd, left, top, 1.0)?;
         self.place_glass();
         Ok(())
