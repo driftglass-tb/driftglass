@@ -4,10 +4,11 @@ How widgets with code work, and why. They're written in TypeScript, and get exac
 [Making widgets](widgets.md) is how to make one. This is for 0.7.0 and newer. The other kinds are in
 [Native cards](cards.md) and [Writing extensions](extensions.md).
 
-- **Developers** write a widget in a strict form of TypeScript, with a toolkit they install as an extension.
+- **Developers** write a widget in a strict form of TypeScript, with a toolkit that's part of Driftglass.
 - **A widget lists what it needs.** Driftglass gets those things for it. There's no way to ask for more.
-- **Users** get a small, signed package. They don't need the toolkit or Node.js for it.
-- **The catalog** has the widgets that someone reviewed. Other signed ones work too, after a warning.
+- **The catalog** has the widgets that an admin of Driftglass reviewed. Users get a small package, and nothing
+  else.
+- **Other widgets** come as source. Users check that with the toolkit, and build it themselves.
 
 ## An example
 
@@ -146,7 +147,7 @@ could use. What protects users is the next part.
 The view has the elements that cards have, plus buttons, inputs, images, scrolling, and `canvas` for drawing
 freely. An HTML-like way of writing can be added later.
 
-Images are in `widget.json`, so they're signed with the rest. The script only has their names. Driftglass reads them with
+Images are in `widget.json`, so they're approved or signed with the rest. The script only has their names. Driftglass reads them with
 decoders in safe Rust, and with limits on their size, because they come from others too.
 
 Those from the web follow the same rule as everything else: **a script can't put what it read in a request.** An
@@ -171,7 +172,7 @@ driftglass.exe, one for each widget        the same exe, locked down
   open. It can still read what Windows lets every app read, such as system files.
 - All it can do is send a view, and get data and clicks. Driftglass treats what it sends as hostile:
   checked, and limited in size.
-- The list of needs comes from the signed package. The script can't send or change one.
+- The list of needs comes from the checked package. The script can't send or change one.
 - To start with: 64 MB of memory, 1 second for each event, 500 elements, and 5000 shapes on a canvas. One
   that goes over is stopped, and its window says so. Nothing runs while it's hidden, other than fetching.
 
@@ -184,8 +185,9 @@ it's never read as an extension, which could run programs. In the settings they'
 |---|---|
 | `widget.json` | Made by the compiler: `id`, name, description, version, compiler version, `needs`, and the SHA-256 of the code. The workflow adds the publisher, repository and commit |
 | `widget.js` | The code, as text. Not bytecode, which QuickJS doesn't check |
-| `widget.sig` | Which key, and the signature of the exact bytes of `widget.json` |
+| `widget.sig` | Only for what was built on this PC: the signature of the exact bytes of `widget.json` |
 
+- `widget.json` has the SHA-256 of the code, so knowing that one is right is enough for both.
 - The signature is ECDSA P-256 with SHA-256, which Windows can check without another library.
 - Driftglass reads the files once, checks those bytes, and runs those same bytes. It does so every time a
   widget starts. Files that aren't in the list are never used.
@@ -197,30 +199,26 @@ it's never read as an extension, which could run programs. In the settings they'
 
 | | On the PC that built it | Everywhere else |
 |---|---|---|
-| Your own build | Runs, marked **Development** | Blocked |
 | In the catalog | Runs after showing its needs | The same |
-| Signed, not in the catalog | Runs after a warning | The same |
-| Not signed, or changed | Blocked | Blocked |
+| Built from source | Runs after showing its needs, marked **Development** | Blocked |
+| Anything else, or changed | Blocked | Blocked |
 
-**No level gives more access.** The needs are enforced the same way for all of them.
+**Neither gives more access.** The needs are enforced the same way for both.
 
-- **Your own builds** are signed with a key that the toolkit makes on that PC, in Windows' own key store,
-  from which it can't be exported. There's no developer mode, because a scam could tell people to turn it on.
-- **Signed** means: our compiler built this from that public source, and nobody changed it. It doesn't mean
-  that anyone looked at it.
-- **In the catalog** means that an admin of Driftglass did, for exactly this `widget.json`, by its SHA-256. Another build
-  of the same widget, also a newer one, is just signed until it's in there too.
+- **In the catalog** means that an admin of Driftglass read the source, and merged the pull request with the SHA-256 of
+  exactly this `widget.json`. Another build of the same widget, also a newer one, isn't in it until that's merged too.
+- **Built from source** means that it was made on this PC. The toolkit signs it with a key in Windows' own key store, from
+  which it can't be exported. People don't see that. It's there so that a package that someone else made can't skip the
+  check, and so that there's no developer mode, which a scam could tell people to turn on.
+- The code can be someone else's, so what's built here asks too. If it needs nothing outside its window, it just starts.
 
-For one that isn't in the catalog:
+For a widget that isn't in the catalog, people decide themselves. The toolkit helps with that: `check` compiles the
+source, and says whether it follows the standard and what it can do. **That's no proof that it's safe.** It says so,
+and that someone still has to read the code. A package can't be checked like that, because the compiler only knows source.
 
-> **Nobody at Driftglass has reviewed this widget**
-> By example-dev on GitHub. It reads files in .codex\sessions in your user folder, and opens pages on
-> example.com when you click.
->
-> It could put what it reads in a link that you click.
-
-The last line is for widgets with `links` that also read files or use a key. Links are the one way left
-for a widget to send out what it knows. These texts come from `needs`. The publisher can't change them.
+What a widget can do is always said in the same words, which come from `needs`. The publisher can't change them. For
+widgets with `links` that also read files or use a key, it adds that they could put what they read in a link. Links are
+the one way left for a widget to send out what it knows.
 
 **Updates:** if a new version needs something that wasn't approved, that's shown before it's installed.
 All of `needs` is compared, so also a wider pattern, another field, or a key for another address. Saying no
@@ -231,49 +229,46 @@ agrees. Needing less never asks.
 SHA-256 of `widget.json`, and compared at every start. For extensions, the `.catalog` file is inside the
 folder, so one from someone else could bring its own.
 
-**Blocking:** a list next to the catalog can block a package, a publisher or a signing key. Like the catalog,
-it comes over HTTPS from the `main` branch, so it doesn't depend on the signing keys. It's fetched once a
-day while there are such widgets, and the last one is kept if that fails. It's checked before a widget
-starts, and a new one also stops those that are running. Until there has been one, no widgets start, other
-than your own builds.
+**Blocking:** a list next to the catalog can block a package, a widget or a publisher. Like the catalog, it comes over HTTPS
+from the `main` branch. It's fetched once a day while there are widgets from the catalog, and the last one is kept if that
+fails. It's checked before a widget starts, and a new one also stops those that are running. Until there has been one,
+no widgets from the catalog start. It isn't used for what was built on this PC.
 
 This protects against widgets. It can't protect against other programs that already run as the user.
 
-## Signing
+## Packages for the catalog
 
-The key can't be in the toolkit, because anyone could take it out and sign what they like. So builds
-that others can run are made in public, by a workflow on GitHub in a repository of its own:
+They're built in public by a workflow on GitHub, [in a repository of its own](https://github.com/driftglass-tb/widget-builds),
+so that what's installed is what the reviewer read:
 
-1. A developer opens an issue there, with their public repository and a commit. **Publish** in the toolkit
-   fills it in. That starts the workflow, without anyone having to approve it.
-2. The workflow checks that it's theirs: whoever opened the issue owns the repository, or is in the list
-   of publishers in a file in it, by the number of their account. The publisher is the owner of the repository. An `id` belongs to the
-   first repository of that owner that used it.
-3. One job compiles exactly that commit, with a fixed version of the compiler. It never runs the widget's
-   code, and it can't reach the key.
-4. Another job is the only one with the key. It takes the result of that same run, fills in the publisher,
-   repository and commit from step 2, calculates every SHA-256 itself, checks the `needs`, and signs.
-5. The package is published, and the workflow answers with a link to it, or with what's wrong. Anyone can
-   build it again and compare.
+1. A developer opens an issue there, with their public repository and a commit. That starts the workflow.
+2. It checks that it's theirs: whoever opened the issue owns the repository, or is in the list of publishers in a file in
+   it, by the number of their account. An `id` belongs to the first repository of that owner that used it.
+3. It compiles exactly that commit, with a fixed version of the compiler, and never runs the widget's code.
+4. It adds the publisher, repository and commit, and publishes the package. Anyone can build it again and compare.
 
-The key is a secret of that repository, only for that job. A fork doesn't get it. The signature says that
-the compiler is happy: the widget keeps to the standard, and says everything that it needs.
+Nothing can be installed from there until its SHA-256 is merged into the catalog.
 
-Driftglass has the public key, and can have more than one, so that it can be replaced. These signatures are only for
-Driftglass. They aren't the certificates that Windows checks for programs.
+**Versions up to 0.10.0** also want a signature of that workflow in `widget.sig`, and a list of `keys` in `blocked.json`.
+Newer ones use neither. As long as the older ones should be able to install from the catalog, the workflow has to keep signing.
 
 ## The toolkit
 
-An extension, with full access like any other that runs programs. It needs Node.js. [Making widgets](widgets.md#start)
-says how to get it.
+Part of Driftglass, in `src/toolkit/`, as `driftglass --widget` and in the Start menu. [Making widgets](widgets.md#start)
+says how to use it.
 
 - **New widget** makes one that works.
 - **Try it** opens it in a real window, and again on every save. Mistakes point to the line.
-- **Build** makes the package, signed for this PC.
-- **Publish** asks for a build that others can run.
+- **Build** makes the package, for this PC only.
+- **Check** says whether the source of any widget follows the standard, and what it can do. It takes a folder or the
+  address of a repository on GitHub, and never runs the code.
 
-The TypeScript compiler is much larger than the 1 MB per file that the catalog allows. So the toolkit
-downloads a fixed version with a checksum when it's first used, after asking.
+`compiler.mjs` has the rules. It needs the type checker of TypeScript, and there's only one of those, in JavaScript. So
+both run in QuickJS, which is there for widgets already. That takes about a second and a half, and nobody
+needs Node.js. The workflow for the catalog and the tests of the compiler do run it in Node.js, and a test checks that both make exactly the same.
+
+TypeScript is larger than Driftglass itself. So a fixed version is downloaded with a checksum when it's first used,
+after asking.
 
 ## Extensions that exist today
 
@@ -308,8 +303,7 @@ Each step works by itself, and ends with something to try.
    a small game work, and the canvas has been measured.
 3. ✅ **The toolkit,** with the strict language and builds for your own PC. *Done when* someone else can make
    a widget with only the documentation.
-4. ✅ **Signing and trust.** *Done when* every row of the table above has a test, with changed files, a made-up
-   catalog receipt and a wrong key.
+4. ✅ **Trust.** *Done when* every row of the table above has a test, with changed files and a wrong key.
 5. ✅ **The catalog,** blocking and the label for full access.
 
 What step 1 showed: Windows starts our exe in an AppContainer from a folder of the user, without changing

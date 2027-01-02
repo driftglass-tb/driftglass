@@ -1,0 +1,7 @@
+{
+  "name": "Widget toolkit",
+  "icon": "E90F",
+  "commands": [
+    { "title": "Make or check a widget", "keyword": "widget", "words": "develop new create toolkit typescript build try check audit", "run": "PROGRAM", "arguments": ["--widget", "list"], "results": true }
+  ]
+}

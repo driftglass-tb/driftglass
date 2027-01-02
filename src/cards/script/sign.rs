@@ -1,40 +1,24 @@
-//! Who made a widget: signatures with ECDSA P-256, checked by Windows.
+//! Whether a widget was built on this PC: signatures with ECDSA P-256, made and checked by Windows.
 
 use super::super::value::Value;
 use crate::start::catalog::sha256;
 use windows::Win32::Security::Cryptography::*;
 use windows::core::{HSTRING, Owned, Result as WindowsResult};
 
-/// Of our own workflow that builds widgets, with its two numbers. There can be more than
-/// one, so that a key can be replaced.
-const OURS: [&str; 1] = [include_str!("signing-key.txt")];
 /// In Windows' own store of keys, from which it can't be taken out.
 const OWN_KEY: &str = "Driftglass widgets";
 const SIZE: u32 = 32;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Signer {
-    /// Our workflow, with the name of the key.
-    Us(String),
-    /// Someone on this PC.
-    Own,
+/// Whether exactly these bytes were signed on this PC. `signature` is what's in `widget.sig`.
+pub fn is_own(bytes: &[u8], signature: &str) -> bool {
+    is_from(bytes, signature, OWN_KEY)
 }
 
-/// Who signed exactly these bytes. `signature` is what's in `widget.sig`.
-pub fn check(bytes: &[u8], signature: &str) -> Result<Signer, String> {
-    check_with(bytes, signature, OWN_KEY, &OURS)
-}
-
-fn check_with(bytes: &[u8], signature: &str, own: &str, ours: &[&str]) -> Result<Signer, String> {
-    let wrong = "This widget was changed after it was signed, or signed by someone else.";
-    let json = Value::parse(signature).ok_or(wrong)?;
-    let (key, signature) = (json.get("key").text(), from_hex(json.get("signature").text()).ok_or(wrong)?);
-    if let Some(ours) = ours.iter().map(|ours| ours.trim()).find(|ours| name_of(ours) == key) {
-        let public = from_hex(ours).ok_or(wrong)?;
-        return verify(&public, bytes, &signature).then(|| Signer::Us(key.into())).ok_or(wrong.into());
-    }
-    let public = own_key(own, false).and_then(|key| public(&key)).map_err(|_| wrong)?;
-    (key == "own" && verify(&public, bytes, &signature)).then_some(Signer::Own).ok_or(wrong.into())
+fn is_from(bytes: &[u8], signature: &str, own: &str) -> bool {
+    let json = Value::parse(signature).unwrap_or(Value::Null);
+    let Some(signature) = from_hex(json.get("signature").text()) else { return false };
+    let public = own_key(own, false).and_then(|key| public(&key));
+    json.get("key").text() == "own" && public.is_ok_and(|public| verify(&public, bytes, &signature))
 }
 
 /// For `widget.sig`, so that it only works on this PC. Makes the key the first time.
@@ -48,11 +32,6 @@ fn sign_with(bytes: &[u8], own: &str) -> WindowsResult<String> {
     unsafe { NCryptSignHash(*key, None, &hash, Some(&mut signature), &mut size, NCRYPT_FLAGS(0)) }?;
     let signature = [("key", Value::Text("own".into())), ("signature", Value::Text(to_hex(&signature)))];
     Ok(Value::object(signature).json())
-}
-
-/// What a key is called in signatures and on the block list.
-fn name_of(public: &str) -> String {
-    sha256(public.as_bytes()).map(|hash| hash[..16].to_string()).unwrap_or_default()
 }
 
 fn own_key(name: &str, make: bool) -> WindowsResult<Owned<NCRYPT_KEY_HANDLE>> {
@@ -128,13 +107,6 @@ pub mod tests {
         pub fn sign(&self, bytes: &[u8]) -> String {
             sign_with(bytes, &self.0).unwrap()
         }
-        /// As if it's the key of our workflow.
-        pub fn sign_as_us(&self, bytes: &[u8]) -> (String, String) {
-            let signature = self.sign(bytes);
-            let public = to_hex(&public(&own_key(&self.0, false).unwrap()).unwrap());
-            let named = signature.replace("\"own\"", &format!("\"{}\"", name_of(&public)));
-            (named, public)
-        }
     }
     impl Drop for TestKey {
         fn drop(&mut self) {
@@ -149,34 +121,13 @@ pub mod tests {
     fn a_signature_is_for_exact_bytes_and_one_key() {
         let (own, other) = (TestKey::new("own"), TestKey::new("other"));
         let signature = own.sign(b"widget");
-        assert_eq!(check_with(b"widget", &signature, &own.0, &[]), Ok(Signer::Own));
-        assert!(check_with(b"widgeT", &signature, &own.0, &[]).is_err());
+        assert!(is_from(b"widget", &signature, &own.0));
+        assert!(!is_from(b"widgeT", &signature, &own.0));
         other.sign(b"");
-        assert!(check_with(b"widget", &signature, &other.0, &[]).is_err(), "another PC");
-        assert!(check_with(b"widget", &signature, "Driftglass test none", &[]).is_err(), "no toolkit");
+        assert!(!is_from(b"widget", &signature, &other.0), "another PC");
+        assert!(!is_from(b"widget", &signature, "Driftglass test none"), "no toolkit");
         for wrong in ["", "{}", r#"{"key":"own","signature":""}"#, r#"{"key":"own","signature":"zz"}"#] {
-            assert!(check_with(b"widget", wrong, &own.0, &[]).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn only_our_key_counts_as_ours() {
-        let (us, other) = (TestKey::new("us"), TestKey::new("them"));
-        let (signature, public) = us.sign_as_us(b"widget");
-        let ours = [public.as_str()];
-        assert_eq!(check_with(b"widget", &signature, "none", &ours), Ok(Signer::Us(name_of(&public))));
-        let (theirs, their_public) = other.sign_as_us(b"widget");
-        assert!(check_with(b"widget", &theirs, "none", &ours).is_err());
-        // Theirs, with our name on it.
-        let renamed = theirs.replace(&name_of(&their_public), &name_of(&public));
-        assert!(check_with(b"widget", &renamed, "none", &ours).is_err());
-    }
-
-    /// Made by Node.js, as the workflow does.
-    #[test]
-    fn the_key_of_the_workflow_can_be_read() {
-        for ours in OURS {
-            assert_eq!(from_hex(ours.trim()).map(|key| key.len()), Some(64));
+            assert!(!is_from(b"widget", wrong, &own.0), "{wrong}");
         }
     }
 }

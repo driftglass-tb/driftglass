@@ -78,6 +78,7 @@ export function compile(folder, ts, about = {}) {
     noUncheckedIndexedAccess: true,
     noUnusedLocals: true,
     noUnusedParameters: true,
+    skipDefaultLibCheck: true, // only what's in the language itself
     strict: true,
     target: ts.ScriptTarget.ES2023,
     types: [],

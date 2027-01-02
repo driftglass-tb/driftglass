@@ -7,43 +7,52 @@ This needs Driftglass 0.7.0 or newer, and 0.8.0 for images from the web and thos
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 22 or newer, and the **Widget toolkit** extension: open **Driftglass
-settings**, choose **Extensions**, then **Browse catalog**. Type `widget` in the Start menu, a space and a name,
-and choose **New widget called …**. The first time, it asks to download TypeScript.
+Type `widget` in the Start menu, a space and a name, and choose **New widget called …**. The first time, it asks to
+download TypeScript, which is about 4 MB. Nothing else has to be installed. Up to version 0.10.0, this was an
+extension that needed Node.js.
 
 That makes a folder in `Documents\Driftglass widgets`, opens it, and shows the widget. Change `widget.ts` in
-any editor, and the widget changes when you save. If there's a mistake, the window of the toolkit says where. To
+any editor, and the widget changes when you save. If there's a mistake, its window says where. To
 go on with one later, type `widget` and its name.
 
-It works in a terminal too:
+It works in a terminal too. This is PowerShell:
 
 ```powershell
-node toolkit.mjs new "My widget"
-node toolkit.mjs try "C:\path\to\my-widget"
-node toolkit.mjs build "C:\path\to\my-widget"
-node toolkit.mjs publish "C:\path\to\my-widget"
+$driftglass = "$env:LOCALAPPDATA\Programs\Driftglass\driftglass.exe"
+& $driftglass --widget new "My widget"
+& $driftglass --widget try "C:\path\to\my-widget"
+& $driftglass --widget build "C:\path\to\my-widget"
+& $driftglass --widget check "C:\path\to\my-widget"
 ```
 
-`build` makes the package, in a folder called `build`. Set `DRIFTGLASS_EXE` to use another copy of Driftglass.
+It opens a window of its own, unless what it says goes somewhere else, such as with `| Out-Host`.
+
+`build` makes the package, in a folder called `build`.
+To have a widget in **Add widget**, copy that folder to `%APPDATA%\Driftglass\widgets`, and give it the name of the widget.
 
 ## Sharing it
 
-What you build is signed for your own PC, and doesn't run anywhere else. For others:
+What you build only runs on your own PC. There are two ways for others to get it:
 
-1. Put it in a public repository of yours on GitHub, and push it.
-2. Type `widget` and its name in the Start menu, and choose **Publish**. That opens a form that's already filled in.
-3. Press **Create**. [Our workflow](https://github.com/driftglass-tb/widget-builds) builds and signs it, and answers with a
-   link. That takes a few minutes, and nobody has to approve it.
+- **Share the source,** in a public repository. People [check it](#checking-a-widget-of-someone-else) and build it themselves.
+- **Get it in [the catalog](../extensions/README.md#widgets),** where people can install it with a click. Open a pull request here
+  for that. An admin reads the code before it's merged.
 
-People put the folder in the `.zip` in `%APPDATA%\Driftglass\widgets`. Then it's in **Add widget**, in the widgets panel.
-Everyone who gets it sees what it needs before it runs, and that nobody reviewed it. For a new version, raise the
-`version`. People are only asked again if it needs more than before.
+## Checking a widget of someone else
 
-**To get it in the catalog,** where people can install it with a click and don't get that warning, open a pull request here.
-[The catalog](../extensions/README.md#widgets) says how.
+For one that isn't in the catalog, Driftglass can say whether its code follows [the standard](widget-platform.md#the-language),
+and everything that it can do. Type `widget` in the Start menu, a space and the address of its repository. Or in a terminal:
 
-For a repository of a team, it has to have a `driftglass.json` that says who can publish. The answer to your first try
-says exactly what to put in it.
+```powershell
+& $driftglass --widget check https://github.com/someone/their-widget
+```
+
+The address of a folder in a repository works too, and so does a folder on your PC. For what isn't on GitHub, download the
+source yourself and check that folder. It downloads the source to `Documents\Driftglass widgets\checked`, and runs nothing of it.
+
+**Passing doesn't mean that it's safe**, or that it does what it promises. It means that the code keeps to
+the rules of the language, and that the list is everything it asks for. So read it, and compare the list with what the widget is for. If you
+trust it, build it from that same source. `check` says how. Don't use a `build` folder that someone else made.
 
 ## An example
 
@@ -81,7 +90,7 @@ export default widget({
 ```
 
 There are more in [`widgets`](../widgets), and everything has a description in
-[`driftglass.d.ts`](../extensions/widget-toolkit/driftglass.d.ts), which editors show.
+[`driftglass.d.ts`](../src/toolkit/driftglass.d.ts), which editors show.
 
 `size` is `small`, `wide` or `large`. A widget gets taller if it needs to. The `id` has small letters, digits and
 hyphens, and can't change later, because settings and what's stored belong to it.

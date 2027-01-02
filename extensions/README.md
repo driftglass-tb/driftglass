@@ -56,23 +56,26 @@ anything else in its folder alone.
 ## Widgets
 
 The `widgets` in the list are [those with code](../docs/widgets.md), which only get what they ask for. Our
-[workflow](https://github.com/driftglass-tb/widget-builds) has to build them first. To add one, or a new version of it,
-open a pull request with only this in `widgets`:
+[workflow](https://github.com/driftglass-tb/widget-builds) has to build them first: open
+[an issue there](https://github.com/driftglass-tb/widget-builds/issues/new?template=build.yml). To add one, or a new
+version of it, open a pull request with only this in `widgets`:
 
 ```json
 { "publisher": { "id": 12345 }, "id": "my-widget", "version": "1.0" }
 ```
 
 The number is the first part of the name of its release, which is such as `12345.my-widget.1.0`. The command in step 4
-above fills in the rest, and checks the signature. What's in the list is that exact package, by its checksum.
+above fills in the rest. What's in the list is that exact package, by its checksum.
 
-**Reviewing:** read the source of the commit that the release says, and compare what it needs with what it's for. A widget
+**Reviewing:** merging is the approval, and there's no other check by a person. Run
+[`check`](../docs/widgets.md#checking-a-widget-of-someone-else) on the repository, read the source of the commit that the
+release says, and compare what it needs with what it's for. A widget
 can't do more than that, but look for texts that pretend to be something else, and for private data that could end up in a
 link. Without `sha256` in the list, a widget isn't offered.
 
-[`blocked.json`](blocked.json) stops widgets that turn out to be harmful, also where they're running. It has names of
-`keys`, numbers of `publishers`, `widgets` such as `"github/12345/my-widget"`, and `packages` by the checksum in the
-catalog. It works within a day.
+[`blocked.json`](blocked.json) stops widgets that turn out to be harmful, also where they're running. It has
+numbers of `publishers`, `widgets` such as `"github/12345/my-widget"`, and `packages` by the checksum in the
+catalog. It works within a day. `keys` has to stay, because versions up to 0.10.0 don't read the list without it.
 
 ## What gets approved
 

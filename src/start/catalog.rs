@@ -70,7 +70,8 @@ pub fn fetch(address: &str) -> Result<Vec<u8>, String> {
 pub fn list() -> Result<String, String> {
     let folder = extensions::folder().ok_or("There's no folder for extensions.")?;
     let list = JsonArray::new().map_err(|error| error.message())?;
-    for item in read(&fetch(LIST)?)? {
+    // This version has it built in.
+    for item in read(&fetch(LIST)?)?.into_iter().filter(|item| item.id != extensions::TOOLKIT) {
         let add = || {
             let state = JsonValue::CreateStringValue(&HSTRING::from(item.state(&folder)))?;
             item.json.SetNamedValue(&HSTRING::from("state"), &state)?;

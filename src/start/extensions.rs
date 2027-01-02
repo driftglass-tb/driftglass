@@ -18,6 +18,8 @@ use windows::Data::Json::{JsonArray, JsonObject, JsonValueType};
 use windows::core::HSTRING;
 
 pub const MANIFEST: &str = "extension.json";
+/// What the toolkit for widgets is called. It's in the catalog for versions that don't have it.
+pub const TOOLKIT: &str = "widget-toolkit";
 const PUZZLE: char = '\u{EA86}';
 /// Programs that take longer than this are stopped.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -118,9 +120,18 @@ pub fn all() -> Vec<Extension> {
     folder().map(|folder| all_in(&folder)).unwrap_or_default()
 }
 
-/// The commands of those that are turned on.
+/// The commands of those that are turned on, and of the toolkit for widgets.
 pub fn commands() -> Vec<Command> {
-    all().into_iter().filter(|extension| extension.enabled).flat_map(Extension::active).collect()
+    // It was an extension before, which does the same with Node.js.
+    let others = all().into_iter().filter(|extension| extension.enabled && extension.id != TOOLKIT);
+    others.chain(toolkit()).flat_map(Extension::active).collect()
+}
+
+/// Part of Driftglass, and the Start menu can use it like any other.
+fn toolkit() -> Option<Extension> {
+    let program = std::env::current_exe().ok()?;
+    let manifest = include_str!("../toolkit/extension.json").replace("PROGRAM", program.file_name()?.to_str()?);
+    Some(Extension::parse(TOOLKIT, program.parent()?, &manifest))
 }
 
 /// The card of a widget, by the id of its extension and its own.
@@ -925,5 +936,17 @@ mod tests {
         let first = |typed| asked(&extension.commands, typed).unwrap().launches[0].results(|| true).remove(0);
         assert_eq!(first("a x").action, Action::Copy("Broken".into()));
         assert!(first("b x").title.starts_with("Could not run no-such-program"));
+    }
+
+    #[test]
+    fn the_toolkit_answers_in_the_start_menu() {
+        let toolkit = toolkit().unwrap();
+        assert!(toolkit.errors.is_empty(), "{:?}", toolkit.errors);
+        let asked = asked(&toolkit.active(), "widget https://github.com/a/b").unwrap();
+        assert_eq!((asked.launches[0].arguments.join(" "), asked.launches[0].query.as_str()), ("--widget list".into(), "https://github.com/a/b"));
+        let found = crate::cards::value::Value::List(crate::toolkit::list(&asked.launches[0].query, Path::new("none"))).json();
+        let found = read_results(&found, Path::new("none")).unwrap();
+        let Action::Launch(check) = &found[0].action else { panic!("{found:?}") };
+        assert_eq!((&check.arguments[1..], check.console), (["check".to_string(), "https://github.com/a/b".into()].as_slice(), true));
     }
 }

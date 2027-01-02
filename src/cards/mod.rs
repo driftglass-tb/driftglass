@@ -632,7 +632,7 @@ impl Card {
     fn load_script(&mut self, folder: &Path) -> Result<(), String> {
         let package = Package::read(folder)?;
         let remembered = Remembered::load()?;
-        let origin = trust::origin(&package, &script::signature(folder)?, &remembered)?;
+        let origin = trust::origin(&package, script::signature(folder).as_deref(), &remembered)?;
         sources::read_needs(package.manifest.get("needs"))?;
         Saved::new(package.manifest.get("needs"))?;
         if origin.level != trust::Level::Own {
