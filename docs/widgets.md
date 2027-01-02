@@ -48,7 +48,7 @@ and everything that it can do. Type `widget` in the Start menu, a space and the 
 ```
 
 The address of a folder in a repository works too, and so does a folder on your PC. For what isn't on GitHub, download the
-source yourself and check that folder. It downloads the source to `Documents\Driftglass widgets\checked`, and runs nothing of it.
+source yourself and check that folder. For a branch with a `/` in its name, use the address of a commit. It downloads the source to `Documents\Driftglass widgets\checked`, and runs nothing of it.
 
 **Passing doesn't mean that it's safe**, or that it does what it promises. It means that the code keeps to
 the rules of the language, and that the list is everything it asks for. So read it, and compare the list with what the widget is for. If you

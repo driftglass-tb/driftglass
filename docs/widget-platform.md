@@ -193,7 +193,8 @@ it's never read as an extension, which could run programs. In the settings they'
   widget starts. Files that aren't in the list are never used.
 - A widget **is** its publisher and `id`, not its folder. The publisher is the number of a GitHub account,
   because names can be given up and taken by someone else. Approval, settings and storage belong to that.
-  Your own builds are kept apart: they belong to the key of that PC, whatever publisher they name.
+  Your own builds are kept apart: they belong to the folder of their source on
+  that PC, whatever publisher they name. Another one with the same `id` is another widget.
 
 ## Who is trusted
 
@@ -310,9 +311,8 @@ What step 1 showed: Windows starts our exe in an AppContainer from a folder of t
 its permissions. The process of a script takes 2 to 3 MB, next to 8 MB for the window. The engine makes the
 exe 1 MB larger.
 
-To try one of [ours](../widgets) from its source, sign it for this PC first:
+To try one of [ours](../widgets) from its source:
 
 ```powershell
-cargo run -- --sign-widget "$PWD\widgets\usage\build" # or clock, weather or snake
-cargo run -- --card "script:$PWD\widgets\usage\build"
+cargo run -- --widget try "$PWD\widgets\usage" # or clock, weather or snake
 ```

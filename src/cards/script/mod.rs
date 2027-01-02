@@ -183,10 +183,12 @@ pub fn signature(folder: &Path) -> Option<String> {
     read(folder, SIGNATURE, 1000).ok()
 }
 
-/// For what's built here, so that it runs on this PC and nowhere else.
-pub fn sign_own(folder: &Path) -> Result<(), String> {
+/// For what's built here from `project`, so that it runs on this PC and nowhere else.
+pub fn sign_own(folder: &Path, project: &Path) -> Result<(), String> {
+    let project = std::fs::canonicalize(project).map_err(|error| error.to_string())?;
+    let project = trust::private_name(&project.to_string_lossy().to_lowercase());
     let manifest = read(folder, MANIFEST, LARGEST_MANIFEST)?;
-    let signature = sign::sign_own(manifest.as_bytes()).map_err(|error| error.message())?;
+    let signature = sign::sign_own(manifest.as_bytes(), &project).map_err(|error| error.message())?;
     std::fs::write(folder.join(SIGNATURE), signature).map_err(|error| error.to_string())
 }
 

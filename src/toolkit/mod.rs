@@ -141,7 +141,7 @@ fn build(compiler: &Compiler, folder: &Path) -> Result<bool, String> {
     // With a key that stays on this PC, so it runs here and nowhere else. Before it does, people
     // see what it can do, because this can be the source of someone else.
     let _ = std::fs::remove_file(into.join(script::SIGNATURE));
-    script::sign_own(&into)?;
+    script::sign_own(&into, folder)?;
     println!("Built {}", folder.file_name().unwrap_or_default().display());
     Ok(true)
 }

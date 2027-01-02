@@ -52,8 +52,8 @@ pub fn origin(package: &Package, signature: Option<&str>, remembered: &Remembere
     let hash = sha256(package.manifest_text.as_bytes()).map_err(|error| error.message())?;
     if remembered.catalog.contains(&hash) {
         from_catalog(package)
-    } else if signature.is_some_and(|signature| sign::is_own(package.manifest_text.as_bytes(), signature)) {
-        own(package)
+    } else if let Some(project) = signature.and_then(|signature| sign::own_project(package.manifest_text.as_bytes(), signature)) {
+        own(package, &project)
     } else {
         Err("This widget isn’t from the catalog, and wasn’t built on this PC. Get its source, and check and build that: type “widget” in the Start menu.".into())
     }
@@ -74,9 +74,11 @@ pub fn from_catalog(package: &Package) -> Result<Origin, String> {
     })
 }
 
-/// Whatever publisher it says, it isn't theirs.
-fn own(package: &Package) -> Result<Origin, String> {
-    let identity = format!("own/{}", read_id(package)?);
+/// Whatever publisher it says, it isn't theirs. Anyone can use the same id, so what was agreed
+/// to and what it saved belong to the project.
+fn own(package: &Package, project: &str) -> Result<Origin, String> {
+    let id = read_id(package)?;
+    let identity = if project.is_empty() { format!("own/{id}") } else { format!("own/{project}/{id}") };
     Ok(Origin { level: Level::Own, identity, publisher: "you".into(), publisher_id: 0.0, package: String::new() })
 }
 
@@ -291,12 +293,15 @@ mod tests {
         let needs = |package: &Package| package.manifest.get("needs").clone();
 
         // What's built here is something else than the one it says it is, and asks too.
-        let built = own(&one).unwrap();
-        assert_eq!((built.level, built.identity.as_str()), (Level::Own, "own/a"));
+        let built = own(&one, "p").unwrap();
+        assert_eq!((built.level, built.identity.as_str()), (Level::Own, "own/p/a"));
         assert!(!remembered.allows(&built, &needs(&one)));
         assert!(remembered.allows(&built, &Value::parse(r#"{"now":{"type":"clock"}}"#).unwrap()), "nothing to ask");
         remembered.agree(&built, &needs(&one));
         assert!(remembered.allows(&built, &needs(&two)) && !remembered.allows(&built, &needs(&more)));
+        // Another project with the same id gets nothing of that.
+        let other = own(&one, "q").unwrap();
+        assert!(!remembered.allows(&other, &needs(&one)) && other.private_name() != built.private_name());
 
         // From the catalog, after showing what it needs. Nothing else has to be in the folder.
         assert!(origin(&one, None, &remembered).is_err());
@@ -325,7 +330,7 @@ mod tests {
     fn a_folder_cannot_speak_for_itself() {
         let key = TestKey::new("folder");
         let package = package("1", NEEDS);
-        let signature = key.sign(package.manifest_text.as_bytes());
+        let signature = key.sign(package.manifest_text.as_bytes(), "");
         // The key of another PC, which isn't the one of this PC.
         assert!(origin(&package, Some(&signature), &Remembered::default()).is_err());
         assert!(origin(&package, Some(""), &Remembered::default()).is_err());
@@ -336,7 +341,7 @@ mod tests {
     #[test]
     fn blocks_what_is_on_the_list() {
         let package = package("1", NEEDS);
-        let (origin, own) = (from_catalog(&package).unwrap(), own(&package).unwrap());
+        let (origin, own) = (from_catalog(&package).unwrap(), own(&package, "").unwrap());
         let list = |publishers: &str, widgets: &str, packages: &str| {
             Blocked::read(&format!(r#"{{"publishers":[{publishers}],"widgets":[{widgets}],"packages":[{packages}]}}"#)).unwrap()
         };

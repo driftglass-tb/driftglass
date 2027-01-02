@@ -9,28 +9,35 @@ use windows::core::{HSTRING, Owned, Result as WindowsResult};
 const OWN_KEY: &str = "Driftglass widgets";
 const SIZE: u32 = 32;
 
-/// Whether exactly these bytes were signed on this PC. `signature` is what's in `widget.sig`.
-pub fn is_own(bytes: &[u8], signature: &str) -> bool {
-    is_from(bytes, signature, OWN_KEY)
+/// The project that exactly these bytes were built from, if they were signed on this PC.
+/// `signature` is what's in `widget.sig`. Up to 0.10.0 that didn't have a project.
+pub fn own_project(bytes: &[u8], signature: &str) -> Option<String> {
+    project_from(bytes, signature, OWN_KEY)
 }
 
-fn is_from(bytes: &[u8], signature: &str, own: &str) -> bool {
-    let json = Value::parse(signature).unwrap_or(Value::Null);
-    let Some(signature) = from_hex(json.get("signature").text()) else { return false };
-    let public = own_key(own, false).and_then(|key| public(&key));
-    json.get("key").text() == "own" && public.is_ok_and(|public| verify(&public, bytes, &signature))
+fn project_from(bytes: &[u8], signature: &str, own: &str) -> Option<String> {
+    let json = Value::parse(signature)?;
+    let (signature, project) = (from_hex(json.get("signature").text())?, json.get("project").text());
+    let public = own_key(own, false).and_then(|key| public(&key)).ok()?;
+    let is_right = json.get("key").text() == "own" && verify(&public, &with_project(bytes, project), &signature);
+    is_right.then(|| project.into())
+}
+
+fn with_project(bytes: &[u8], project: &str) -> Vec<u8> {
+    [bytes, project.as_bytes()].concat()
 }
 
 /// For `widget.sig`, so that it only works on this PC. Makes the key the first time.
-pub fn sign_own(bytes: &[u8]) -> WindowsResult<String> {
-    sign_with(bytes, OWN_KEY)
+/// `project` is what tells it from others with the same id.
+pub fn sign_own(bytes: &[u8], project: &str) -> WindowsResult<String> {
+    sign_with(bytes, project, OWN_KEY)
 }
 
-fn sign_with(bytes: &[u8], own: &str) -> WindowsResult<String> {
+fn sign_with(bytes: &[u8], project: &str, own: &str) -> WindowsResult<String> {
     let key = own_key(own, true)?;
-    let (hash, mut signature, mut size) = (hash(bytes)?, [0; 2 * SIZE as usize], 0);
+    let (hash, mut signature, mut size) = (hash(&with_project(bytes, project))?, [0; 2 * SIZE as usize], 0);
     unsafe { NCryptSignHash(*key, None, &hash, Some(&mut signature), &mut size, NCRYPT_FLAGS(0)) }?;
-    let signature = [("key", Value::Text("own".into())), ("signature", Value::Text(to_hex(&signature)))];
+    let signature = [("key", Value::Text("own".into())), ("project", Value::Text(project.into())), ("signature", Value::Text(to_hex(&signature)))];
     Ok(Value::object(signature).json())
 }
 
@@ -104,8 +111,8 @@ pub mod tests {
         pub fn new(name: &str) -> Self {
             Self(format!("Driftglass test {name} {}", std::process::id()))
         }
-        pub fn sign(&self, bytes: &[u8]) -> String {
-            sign_with(bytes, &self.0).unwrap()
+        pub fn sign(&self, bytes: &[u8], project: &str) -> String {
+            sign_with(bytes, project, &self.0).unwrap()
         }
     }
     impl Drop for TestKey {
@@ -120,14 +127,20 @@ pub mod tests {
     #[test]
     fn a_signature_is_for_exact_bytes_and_one_key() {
         let (own, other) = (TestKey::new("own"), TestKey::new("other"));
-        let signature = own.sign(b"widget");
-        assert!(is_from(b"widget", &signature, &own.0));
-        assert!(!is_from(b"widgeT", &signature, &own.0));
-        other.sign(b"");
-        assert!(!is_from(b"widget", &signature, &other.0), "another PC");
-        assert!(!is_from(b"widget", &signature, "Driftglass test none"), "no toolkit");
+        let signature = own.sign(b"widget", "one");
+        assert_eq!(project_from(b"widget", &signature, &own.0).as_deref(), Some("one"));
+        assert_eq!(project_from(b"widgeT", &signature, &own.0), None);
+        // It can't be made to look like it's from another project, or from before there were any.
+        for other in ["\"two\"", "\"\"", "null"] {
+            assert_eq!(project_from(b"widget", &signature.replace("\"one\"", other), &own.0), None, "{other}");
+        }
+        let old = own.sign(b"widget", "").replace("\"project\":\"\",", "");
+        assert!(!old.contains("project") && project_from(b"widget", &old, &own.0).as_deref() == Some(""), "{old}");
+        other.sign(b"", "");
+        assert_eq!(project_from(b"widget", &signature, &other.0), None, "another PC");
+        assert_eq!(project_from(b"widget", &signature, "Driftglass test none"), None, "nothing was built here");
         for wrong in ["", "{}", r#"{"key":"own","signature":""}"#, r#"{"key":"own","signature":"zz"}"#] {
-            assert!(!is_from(b"widget", wrong, &own.0), "{wrong}");
+            assert_eq!(project_from(b"widget", wrong, &own.0), None, "{wrong}");
         }
     }
 }
