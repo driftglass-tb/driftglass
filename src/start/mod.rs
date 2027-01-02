@@ -73,6 +73,12 @@ pub fn toggle() {
     let _ = unsafe { PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0)) };
 }
 
+/// Does nothing if it isn't open.
+pub fn close() {
+    let hwnd = HWND(WINDOW.load(Ordering::Relaxed) as _);
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
 /// Gets everything ready in the background. The Windows key stays as it is until then.
 pub fn start() {
     std::thread::spawn(|| {
