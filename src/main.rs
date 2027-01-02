@@ -27,6 +27,7 @@ mod status;
 mod surface;
 mod taskbar;
 mod timer;
+mod toolkit;
 mod touch;
 mod tray;
 mod tray_panel;
@@ -83,13 +84,8 @@ fn main() {
         ["--card", card, cards::AGAIN] => cards::run_again(card),
         // The script of a widget, which `--card` starts in a sandbox.
         ["--script"] => cards::script::worker::run(),
-        // For the toolkit: signs what it built, for this PC only.
-        ["--sign-widget", folder] => {
-            if let Err(error) = cards::script::sign_own(std::path::Path::new(folder)) {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
+        // For making and checking widgets.
+        ["--widget", ref rest @ ..] => toolkit::run(rest),
         // A new version, started by the one that it replaces.
         [update::REPLACE] => {
             if update::close_running() {

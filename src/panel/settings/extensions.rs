@@ -396,8 +396,7 @@ fn widget(one: &Value) -> Element<Outer> {
     let head = if error.is_empty() {
         let level = match one.get("level").text() {
             "own" => "Development, made on this PC",
-            "catalog" => "Reviewed by Driftglass",
-            _ => "Not reviewed by Driftglass",
+            _ => "Reviewed by Driftglass",
         };
         let needs = one.get("needs").list().iter().map(|need| need.text()).collect::<Vec<_>>().join(" · ");
         let title = title(&name, one.get("version").text(), one.get("publisher").text());

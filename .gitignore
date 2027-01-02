@@ -2,3 +2,5 @@
 /dist
 # Only for the PC that made it.
 /widgets/*/build/widget.sig
+# For editors, made when one is tried.
+/widgets/*/driftglass.d.ts

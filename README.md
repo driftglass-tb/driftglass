@@ -310,6 +310,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `--panel` | Quick settings, notifications, widgets or the settings window, drawn natively. Ends when that closes |
 | `--timer` | A floating timer |
 | `--card` | A widget in a window of its own |
+| `--widget` | [Making and checking widgets](docs/widgets.md) |
 
 | Code | What's in it |
 |---|---|
@@ -318,6 +319,7 @@ One `.exe` runs as a few processes, so that nothing heavy stays in memory:
 | `src/start/` | The Start menu: search, calculator, extensions, and the hook for the Windows key |
 | `src/quick/` | What's behind quick settings and notifications |
 | `src/cards/` | Native widgets, as [Adaptive Cards](docs/cards.md) or [with a script](docs/widget-platform.md) |
+| `src/toolkit/` | Making and checking widgets: the compiler, and getting the source of one |
 | `src/ui/` | The toolkit for the panels: layout, drawing, input, text fields and screen readers |
 | `src/panel/` | Quick settings, notifications, the widgets panel and the settings window |
 | `src/preview.rs`, `peek.rs` | Live window previews |

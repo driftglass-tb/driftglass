@@ -143,7 +143,7 @@ pub fn loading() -> Value {
 
 pub struct Package {
     pub manifest: Value,
-    /// Exactly as it was signed.
+    /// Exactly as it was approved or signed.
     pub manifest_text: String,
     pub script: String,
 }
@@ -178,17 +178,38 @@ fn read(folder: &Path, name: &str, largest: usize) -> Result<String, String> {
     }
 }
 
-/// What's in `widget.sig`.
-pub fn signature(folder: &Path) -> Result<String, String> {
-    let signature = read(folder, SIGNATURE, 1000);
-    signature.map_err(|_| "This widget isn’t signed, so it can’t be used. The Widget toolkit signs what you build.".into())
+/// What's in `widget.sig`, which only those built on a PC have.
+pub fn signature(folder: &Path) -> Option<String> {
+    read(folder, SIGNATURE, 1000).ok()
 }
 
-/// For what's built here, so that it runs on this PC and nowhere else.
-pub fn sign_own(folder: &Path) -> Result<(), String> {
+/// For what's built here from `project`, so that it runs on this PC and nowhere else.
+pub fn sign_own(folder: &Path, project: &Path) -> Result<(), String> {
+    let project = std::fs::canonicalize(project).map_err(|error| error.to_string())?;
+    let project = trust::private_name(&project.to_string_lossy());
     let manifest = read(folder, MANIFEST, LARGEST_MANIFEST)?;
-    let signature = sign::sign_own(manifest.as_bytes()).map_err(|error| error.message())?;
+    let signature = sign::sign_own(manifest.as_bytes(), &project).map_err(|error| error.message())?;
     std::fs::write(folder.join(SIGNATURE), signature).map_err(|error| error.to_string())
+}
+
+/// What the widget of a `widget.json` can do, in the same words as before it's turned on.
+/// For the toolkit, so nothing of it has to be right yet.
+pub fn explain(needs: &Value) -> Result<String, String> {
+    super::sources::read_needs(needs)?;
+    saved::Saved::new(needs)?;
+    let mut text = String::new();
+    for line in trust::describe(needs, None) {
+        text += &format!("- {}\n", line.what);
+        if !line.detail.is_empty() {
+            text += &format!("  {}\n", line.detail);
+        }
+    }
+    if text.is_empty() {
+        text = format!("{}\n", trust::NOTHING);
+    } else if trust::can_leak(needs) {
+        text += &format!("{}\n", trust::LEAK);
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -219,9 +240,20 @@ mod tests {
         let script = std::fs::read_to_string(copy.join(SCRIPT)).unwrap();
         std::fs::write(copy.join(SCRIPT), script + " ").unwrap();
         let changed = Package::read(&copy).err();
-        assert!(signature(&copy).is_err());
+        assert!(signature(&copy).is_none());
         std::fs::remove_dir_all(&copy).unwrap();
         assert!(changed.unwrap().contains("changed"));
+    }
+
+    #[test]
+    fn explains_what_a_widget_can_do() {
+        let explain = |needs: &str| explain(&Value::parse(needs).unwrap());
+        assert_eq!(explain(r#"{"now":{"type":"clock"}}"#), Ok(format!("{}\n", trust::NOTHING)));
+        let needs = r#"{"a":{"type":"files.json","path":"{home}/.a/b.json","shape":{"object":{"c":"text"}}},"d":{"type":"links","site":"https://example.com"}}"#;
+        let text = explain(needs).unwrap();
+        assert!(text.contains("- Reads .a\\b.json in your user folder\n  c\n"), "{text}");
+        assert!(text.ends_with(&format!("{}\n", trust::LEAK)), "{text}");
+        assert!(explain(r#"{"a":{"type":"files.write"}}"#).is_err());
     }
 
     /// The compiler reads them from the source, and `library.js` makes the same when it's run.

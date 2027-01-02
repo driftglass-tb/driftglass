@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitFo
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
 use windows::core::{HSTRING, Owned};
 
-/// Where our workflow puts what it signed.
+/// Where our workflow puts what it built, for the catalog.
 const RELEASES: &str = "https://github.com/driftglass-tb/widget-builds/releases/download";
 
 pub fn folder() -> Result<PathBuf, String> {
@@ -43,7 +43,7 @@ pub fn all() -> Vec<Installed> {
             let read = || {
                 let folder = find(&name)?;
                 let package = Package::read(&folder)?;
-                let origin = trust::origin(&package, &super::signature(&folder)?, &remembered)?;
+                let origin = trust::origin(&package, super::signature(&folder).as_deref(), &remembered)?;
                 Ok((package, origin))
             };
             let found = read();
@@ -68,7 +68,6 @@ pub fn list() -> Vec<Value> {
                 let level = match origin.level {
                     Level::Own => "own",
                     Level::Catalog => "catalog",
-                    Level::Signed => "signed",
                 };
                 add("level", text(level));
                 add("publisher", text(&origin.publisher));
@@ -125,15 +124,13 @@ fn read_item(json: &Value) -> Option<Item> {
 }
 
 /// Everything in it, each with a `state`: new, installed, update, or newer if what's here
-/// is a later version. One that was put here by hand is new, because it isn't reviewed.
+/// is a later version.
 pub fn offers() -> Result<Vec<Value>, String> {
     let (installed, remembered) = (all(), Remembered::load()?);
     let offers = read(&catalog::fetch(catalog::LIST)?)?.into_iter().map(|item| {
         let mine = choose(&installed, &item.identity, &remembered).and_then(|widget| widget.found.as_ref().ok());
         let state = match mine {
-            Some((package, origin)) if hash_of(package) == item.hash => {
-                if origin.level == Level::Catalog { "installed" } else { "new" }
-            }
+            Some((package, _)) if hash_of(package) == item.hash => "installed",
             Some((package, _)) if version(&package.manifest) > version(&item.json) => "newer",
             Some(_) => "update",
             None => "new",
@@ -155,12 +152,11 @@ fn version(json: &Value) -> Vec<u32> {
     json.get("version").text().split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }
 
-/// Where a widget is: the latest one, and the reviewed one of those. Or else a folder that
-/// it was in, if what's there now can't be used.
+/// Where a widget is: the latest one. Or else a folder that it was in, if what's there now can't be used.
 fn choose<'a>(all: &'a [Installed], identity: &str, remembered: &Remembered) -> Option<&'a Installed> {
     let whole = all.iter().filter_map(|widget| Some((widget, widget.found.as_ref().ok()?)));
     let whole = whole.filter(|(_, (_, origin))| origin.identity == identity);
-    let best = whole.max_by_key(|(_, (package, origin))| (version(&package.manifest), origin.level == Level::Catalog));
+    let best = whole.max_by_key(|(_, (package, _))| version(&package.manifest));
     let damaged = || all.iter().find(|widget| widget.found.is_err() && remembered.is_in(&widget.name) == Some(identity));
     best.map(|(widget, _)| widget).or_else(damaged)
 }
@@ -172,7 +168,7 @@ pub fn install(key: &str, agreed: &str) -> Result<Option<Value>, String> {
         http::get_bytes(address).map_err(|error| format!("Could not get the widget: {}", error.message()))
     };
     let list = catalog::fetch(catalog::LIST)?;
-    let ready = match prepare(key, agreed, &list, Remembered::load()?, fetch, super::sign::check)? {
+    let ready = match prepare(key, agreed, &list, Remembered::load()?, fetch)? {
         Ok(ready) => ready,
         Err(question) => return Ok(Some(question)),
     };
@@ -193,7 +189,6 @@ pub fn install(key: &str, agreed: &str) -> Result<Option<Value>, String> {
 /// Everything of a widget, checked and agreed to.
 struct Ready {
     package: Package,
-    signature: String,
     origin: Origin,
     hash: String,
     name: String,
@@ -204,9 +199,8 @@ fn prepare(
     key: &str,
     agreed: &str,
     list: &[u8],
-    mut remembered: Remembered,
+    remembered: Remembered,
     fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
-    check: impl Fn(&[u8], &str) -> Result<super::sign::Signer, String>,
 ) -> Result<Result<Ready, Value>, String> {
     let item = read(list)?.into_iter().find(|item| item.identity == key).ok_or("That's no longer in the catalog.")?;
     let get = |name: &str| {
@@ -217,19 +211,16 @@ fn prepare(
     if sha256(manifest.as_bytes()).map_err(|error| error.message())? != item.hash {
         return Err("This isn’t the version that was approved, so nothing was installed.".into());
     }
-    let (package, signature) = (Package::new(manifest, get(SCRIPT)?)?, get(SIGNATURE)?);
-    // Only here, until it's installed.
-    remembered.approve(&item.hash);
-    let signer = check(package.manifest_text.as_bytes(), &signature)?;
-    let origin = trust::from_signer(&package, signer, &remembered)?;
-    if origin.identity != item.identity || origin.level != Level::Catalog {
+    let package = Package::new(manifest, get(SCRIPT)?)?;
+    let origin = trust::from_catalog(&package)?;
+    if origin.identity != item.identity {
         return Err("This isn’t the widget that was approved, so nothing was installed.".into());
     }
     let needs = package.manifest.get("needs");
     if !remembered.allows(&origin, needs) && agreed != item.hash {
         return Ok(Err(ask(&remembered, &origin, needs, &item.hash)));
     }
-    Ok(Ok(Ready { package, signature, origin, hash: item.hash, name: item.name }))
+    Ok(Ok(Ready { package, origin, hash: item.hash, name: item.name }))
 }
 
 /// Puts it in place all at once, so that there's always a whole one. What else someone put
@@ -242,7 +233,7 @@ fn replace(widgets: &Path, name: &str, is_update: bool, ready: &Ready) -> Result
     let (new, old, folder) = (aside("new"), aside("old"), widgets.join(name));
     std::fs::create_dir_all(widgets).map_err(show)?;
     std::fs::create_dir_all(&new).map_err(show)?;
-    for (file, text) in [(SCRIPT, &ready.package.script), (MANIFEST, &ready.package.manifest_text), (SIGNATURE, &ready.signature)] {
+    for (file, text) in [(SCRIPT, &ready.package.script), (MANIFEST, &ready.package.manifest_text)] {
         std::fs::write(new.join(file), text).map_err(show)?;
     }
     if is_update && folder.exists() {
@@ -329,7 +320,6 @@ fn close(name: &str) -> Result<(), String> {
 
 #[cfg(test)]
 pub mod tests {
-    use super::super::sign::{self, Signer};
     use super::*;
 
     /// The widgets in the catalog, from what our workflow published. In the list they only
@@ -344,9 +334,8 @@ pub mod tests {
                 let bytes = http::get_bytes(&address).unwrap_or_else(|error| panic!("{address}: {}", error.message()));
                 String::from_utf8(bytes).unwrap()
             };
-            let (package, signature) = (Package::new(get(MANIFEST), get(SCRIPT)).unwrap(), get(SIGNATURE));
-            let signer = sign::check(package.manifest_text.as_bytes(), &signature).unwrap();
-            let origin = trust::from_signer(&package, signer, &Remembered::default()).unwrap();
+            let package = Package::new(get(MANIFEST), get(SCRIPT)).unwrap();
+            let origin = trust::from_catalog(&package).unwrap();
             assert_eq!(origin.identity, format!("github/{number}/{}", item.get("id").text()), "{tag}");
             let manifest = &package.manifest;
             let field = |name: &str| format!("      \"{name}\": {}", manifest.get(name).json());
@@ -390,47 +379,46 @@ pub mod tests {
     fn nothing_is_installed_without_agreeing_or_if_it_differs() {
         let good = manifest(r#"{"cpu":{"type":"system.cpu"}}"#, "script");
         let list = list(&good);
-        let try_as = |agreed: &str, manifest: &str, script: &str, signer: Option<Signer>| {
+        let try_as = |agreed: &str, list: &str, manifest: &str, script: &str| {
             let fetch = |address: &str| {
                 assert!(address.starts_with("https://github.com/driftglass-tb/widget-builds/releases/download/7.a.1.0/"));
                 Ok(if address.ends_with(MANIFEST) { manifest } else { script }.as_bytes().to_vec())
             };
-            let check = |_: &[u8], _: &str| signer.clone().ok_or("not signed".to_string());
-            prepare("github/7/a", agreed, list.as_bytes(), Remembered::default(), fetch, check)
+            prepare("github/7/a", agreed, list.as_bytes(), Remembered::default(), fetch)
         };
-        let us = || Some(Signer::Us("key".into()));
-        let try_it = |manifest: &str, script: &str, signer: Option<Signer>| try_as("", manifest, script, signer).map(|ready| ready.err());
+        let try_it = |manifest: &str, script: &str| try_as("", &list, manifest, script).map(|ready| ready.err());
         let hash = sha256(good.as_bytes()).unwrap();
-        let asks = try_it(&good, "script", us()).unwrap().unwrap();
+        let asks = try_it(&good, "script").unwrap().unwrap();
         assert_eq!(asks, Value::parse(&format!(r#"{{"package":"{hash}","lines":[{{"what":"Sees how busy your PC is","detail":"","isNew":false}}],"note":""}}"#)).unwrap());
         // Agreeing is only for the package that it asked about.
-        assert!(try_as("another", &good, "script", us()).unwrap().is_err());
-        assert!(try_as(&hash, &good, "script", us()).unwrap().is_ok());
-        assert!(try_it(&good, "changed", us()).is_err());
-        assert!(try_it(&good.replace("1.0", "1.1"), "script", us()).unwrap_err().contains("approved"));
-        assert!(try_it(&good, "script", None).is_err());
-        assert!(try_it(&good, "script", Some(Signer::Own)).unwrap_err().contains("approved"));
-        assert!(prepare("github/7/b", "", list.as_bytes(), Remembered::default(), |_| Err("".into()), |_, _| Err("".into())).is_err());
+        assert!(try_as("another", &list, &good, "script").unwrap().is_err());
+        assert!(try_as(&hash, &list, &good, "script").unwrap().is_ok());
+        assert!(try_it(&good, "changed").is_err());
+        assert!(try_it(&good.replace("1.0", "1.1"), "script").unwrap_err().contains("approved"));
+        // In the list with the checksum of one that's by someone else.
+        let other = good.replace(r#""id":7"#, r#""id":8"#);
+        let wrong = list.replace(&hash, &sha256(other.as_bytes()).unwrap());
+        assert!(try_as("", &wrong, &other, "script").map(|_| ()).unwrap_err().contains("approved"));
+        assert!(prepare("github/7/b", "", list.as_bytes(), Remembered::default(), |_| Err("".into())).is_err());
     }
 
     #[test]
     fn finds_the_right_one_of_a_widget() {
         let text = manifest("{}", "x");
-        let make = |name: &str, version: &str, level: Level| {
+        let make = |name: &str, version: &str| {
             let package = Package::new(text.replace("1.0", version), "x".into()).unwrap();
-            let mut origin = trust::from_signer(&package, Signer::Us("key".into()), &Remembered::default()).unwrap();
-            origin.level = level;
+            let origin = trust::from_catalog(&package).unwrap();
             Installed { name: name.into(), found: Ok((package, origin)) }
         };
         let broken = |name: &str| Installed { name: name.into(), found: Err("x".into()) };
         let mut remembered = Remembered::default();
         remembered.put_in("c", "github/7/a");
         let name = |all: &[Installed]| choose(all, "github/7/a", &remembered).map(|widget| widget.name.clone());
-        let all = [make("a", "1.0", Level::Signed), make("b", "1.10", Level::Signed), make("d", "1.10", Level::Catalog), broken("c")];
-        assert_eq!(name(&all).as_deref(), Some("d"));
+        let all = [make("a", "1.0"), make("b", "1.10"), make("d", "1.9"), broken("c")];
+        assert_eq!(name(&all).as_deref(), Some("b"));
         assert_eq!(name(&[broken("a"), broken("c")]).as_deref(), Some("c"));
         // Something else is in that folder now.
-        let mut other = make("c", "1.0", Level::Signed);
+        let mut other = make("c", "1.0");
         other.found.as_mut().unwrap().1.identity = "github/8/b".into();
         assert_eq!(name(&[other]), None);
     }
@@ -441,8 +429,8 @@ pub mod tests {
         let widgets = root.join("widgets");
         let ready = |script: &str| {
             let package = Package::new(manifest("{}", script), script.into()).unwrap();
-            let origin = trust::from_signer(&package, Signer::Us("key".into()), &Remembered::default()).unwrap();
-            Ready { package, signature: "s".into(), origin, hash: String::new(), name: "a-7".into() }
+            let origin = trust::from_catalog(&package).unwrap();
+            Ready { package, origin, hash: String::new(), name: "a-7".into() }
         };
         let script = || std::fs::read_to_string(widgets.join("a-7").join(SCRIPT)).unwrap();
         replace(&widgets, "a-7", false, &ready("one")).unwrap();

@@ -338,8 +338,7 @@ fn number_text(number: f64, thousands: &str, decimal: &str) -> String {
 /// What extensions and widgets with a script there are to open.
 fn find_installed() -> Vec<(String, String, String)> {
     let own = installed::list().into_iter().filter(|one| one.get("error").text().is_empty()).map(|one| {
-        let is_reviewed = one.get("level").text() != "signed";
-        let about = if is_reviewed { one.get("description").text().into() } else { format!("By {}, not reviewed", one.get("publisher").text()) };
+        let about = one.get("description").text().into();
         (format!("{}{}", cards::WIDGET, one.get("name").text()), one.get("title").text().into(), about)
     });
     let enabled = extensions::all().into_iter().filter(|extension| extension.enabled);

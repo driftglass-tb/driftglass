@@ -1,4 +1,4 @@
-// Run with `node --test`, after `node toolkit.mjs setup`. DRIFTGLASS_TYPESCRIPT can be the
+// Run with `node --test`, after `driftglass --widget setup`. DRIFTGLASS_TYPESCRIPT can be the
 // folder of another TypeScript 5.9.
 
 import assert from 'node:assert/strict';

@@ -607,7 +607,6 @@ impl Card {
     /// Who made a widget and what it can do, before it runs.
     pub fn ask_view(&self) -> Vec<Element> {
         let Some(origin) = &self.origin else { return Vec::new() };
-        let is_reviewed = origin.level == Level::Catalog;
         let text = |text: String, size: f32, bold: bool, subtle: bool, color: Color| {
             Kind::Text(Text { text, size, bold, subtle, color, align: Align::Left, wrap: true })
         };
@@ -615,13 +614,12 @@ impl Card {
         let element = |spacing: f32, kind: Kind| Element { spacing, kind };
         let title = self.card.get("title").text();
         let mut all = Vec::new();
-        if !is_reviewed {
-            let warning = "Nobody at Driftglass has reviewed this widget";
-            all.push(element(0.0, text(warning.into(), 13.0, true, false, Color::Attention)));
-        }
         // In quotes, because they chose it.
-        let who = format!("“{title}”, by {} on GitHub", origin.publisher);
-        all.push(element(8.0, text(who, 13.0, is_reviewed, false, Color::Default)));
+        let who = match origin.level {
+            Level::Catalog => format!("“{title}”, by {} on GitHub", origin.publisher),
+            Level::Own => format!("“{title}”, built on this PC"),
+        };
+        all.push(element(8.0, text(who, 13.0, true, false, Color::Default)));
         let needs = self.card.get("needs");
         let remembered = Remembered::load().unwrap_or_default();
         let lines = trust::describe(needs, remembered.before(origin));
@@ -641,13 +639,12 @@ impl Card {
             all.push(element(10.0, line(trust::LEAK)));
         }
         let button = |label: &str, does: Action, primary: bool| Kind::Button { text: label.into(), does, primary, wide: true };
-        let yes = if is_reviewed { "Turn on" } else { "Turn on anyway" };
         if is_last {
-            all.push(element(14.0, button(yes, Action::Allow, is_reviewed)));
+            all.push(element(14.0, button("Turn on", Action::Allow, true)));
         } else {
-            all.push(element(14.0, button("See what else it can do", Action::More, is_reviewed)));
+            all.push(element(14.0, button("See what else it can do", Action::More, true)));
         }
-        all.push(element(6.0, button("Not now", Action::Refuse, !is_reviewed)));
+        all.push(element(6.0, button("Not now", Action::Refuse, false)));
         all
     }
 

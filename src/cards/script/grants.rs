@@ -180,6 +180,12 @@ const UNSEEN: [std::ops::RangeInclusive<char>; 14] = [
     '\u{E0000}'..='\u{E0FFF}',
 ];
 
+/// Without characters that could hide something, or change what's around it.
+pub fn plain(text: &str) -> String {
+    let is_shown = |c: char| !c.is_control() && !UNSEEN.iter().any(|unseen| unseen.contains(&c));
+    text.chars().map(|c| if is_shown(c) { c } else { '\u{FFFD}' }).collect()
+}
+
 /// `before` is what was agreed to for an earlier version, if there was one.
 pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
     let old = before.map(grants);
@@ -226,11 +232,9 @@ pub fn describe(needs: &Value, before: Option<&Value>) -> Vec<Line> {
             _ => String::new(),
         };
         // A name can have anything in it, also what would look like something else here.
-        let is_shown = |c: char| !c.is_control() && !UNSEEN.iter().any(|unseen| unseen.contains(&c));
-        let plain = |text: String| text.chars().map(|c| if is_shown(c) { c } else { '\u{FFFD}' }).collect::<String>();
-        let what = plain(what);
+        let what = plain(&what);
         let mut detail = [scope, names.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ");
-        detail = plain(detail);
+        detail = plain(&detail);
         let is_new = old.as_ref().is_some_and(|old| !grant.is_covered(old));
         if let Some((.., was_new)) = whole.iter_mut().find(|(other, old, _)| *other == what && *old == detail) {
             *was_new |= is_new;
