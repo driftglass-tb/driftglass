@@ -27,6 +27,8 @@ const DOCK_MIN_WINDOW_WIDTH: f32 = 340.0;
 
 const HINT_WIDTH: f32 = 120.0;
 const HINT_HEIGHT: f32 = 8.0;
+/// In Touch mode, so that a finger can find them.
+const THICK_HINT_HEIGHT: f32 = 14.0;
 const HINT_MARGIN: f32 = 2.0;
 const BUMP_HEIGHT: f32 = 22.0;
 const CORNER_HINT_WIDTH: f32 = 50.0;
@@ -183,19 +185,21 @@ impl Layout {
     }
 
     /// A corner dock when it's tucked away.
-    pub fn corner_hint(on_left: bool) -> Self {
+    pub fn corner_hint(on_left: bool, is_thick: bool) -> Self {
+        let thickness = hint_height(is_thick);
         let left = if on_left { CORNER_HINT_GAP } else { 0.0 };
         Self {
             kind: Kind::Hint { bump: None },
             width: CORNER_HINT_WIDTH + CORNER_HINT_GAP,
-            height: HINT_HEIGHT + HINT_MARGIN,
-            panel: Rect::new(left, 0.0, CORNER_HINT_WIDTH, HINT_HEIGHT),
+            height: thickness + HINT_MARGIN,
+            panel: Rect::new(left, 0.0, CORNER_HINT_WIDTH, thickness),
             items: Vec::new(),
         }
     }
 
     /// The main dock when it's tucked away.
-    pub fn hint(time: &str) -> Self {
+    pub fn hint(time: &str, is_thick: bool) -> Self {
+        let thickness = hint_height(is_thick);
         // 12-hour times need more room.
         let bump_width = if time.chars().count() > 5 { 70.0 } else { 50.0 };
         let bump = Rect::new((HINT_WIDTH - bump_width) / 2.0, 0.0, bump_width, BUMP_HEIGHT);
@@ -203,7 +207,7 @@ impl Layout {
             kind: Kind::Hint { bump: Some(bump) },
             width: HINT_WIDTH,
             height: BUMP_HEIGHT + HINT_MARGIN,
-            panel: Rect::new(0.0, BUMP_HEIGHT - HINT_HEIGHT, HINT_WIDTH, HINT_HEIGHT),
+            panel: Rect::new(0.0, BUMP_HEIGHT - thickness, HINT_WIDTH, thickness),
             items: Vec::new(),
         }
     }
@@ -218,6 +222,10 @@ impl Layout {
     pub fn hit(&self, x: f32, y: f32) -> Option<Item> {
         self.items.iter().find(|(_, rect)| rect.contains(x, y)).map(|(item, _)| *item)
     }
+}
+
+fn hint_height(is_thick: bool) -> f32 {
+    if is_thick { THICK_HINT_HEIGHT } else { HINT_HEIGHT }
 }
 
 fn shrink_to_fit(ideal: f32, space: f32, count: usize) -> f32 {

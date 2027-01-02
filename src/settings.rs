@@ -22,6 +22,7 @@ const TIMER_Y: PCWSTR = w!("TimerY");
 const AIM_SPEED: PCWSTR = w!("AimSpeed");
 const GLASS_TINT: PCWSTR = w!("GlassTint");
 const DOCK_SIZE: PCWSTR = w!("DockSize");
+const TOUCH_MODE: PCWSTR = w!("TouchMode");
 const HOTKEY: PCWSTR = w!("Hotkey");
 const RADIOS_BEFORE: PCWSTR = w!("RadiosBeforeAirplane");
 const CALENDAR_FOLDED: PCWSTR = w!("CalendarFolded");
@@ -116,6 +117,14 @@ pub fn dock_size() -> u32 {
 }
 pub fn save_dock_size(percent: u32) {
     write(DOCK_SIZE, percent);
+}
+
+/// Whether everything is bigger, for fingers.
+pub fn touch_mode() -> bool {
+    read(TOUCH_MODE) == Some(1)
+}
+pub fn save_touch_mode(on: bool) {
+    write(TOUCH_MODE, on as u32);
 }
 
 /// Which kinds of radio to turn back on after aeroplane mode, as bits.

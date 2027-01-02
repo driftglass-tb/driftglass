@@ -341,6 +341,7 @@ impl Notifications {
             .round(8.0)
             .group()
             .click(Message::Open(id).into())
+            .aside(Message::Dismiss(vec![id]).into())
             .keys(move |key| (key == VK_DELETE).then(|| Message::Dismiss(vec![id]).into()))
             .key(&format!("notification {id}"))
             .label(one.texts.join(", "))
@@ -457,6 +458,26 @@ mod tests {
         let mail = host.middle_of("Clear all from Mail");
         host.release(mail);
         assert_eq!(host.app.notifications.found.as_ref().unwrap().as_ref().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_finger_swipes_them_away() {
+        let mut host = host();
+        let left = |host: &Host<Quick>| -> Vec<u32> {
+            let found = host.app.notifications.found.as_ref().unwrap().as_ref().unwrap();
+            found.iter().map(|one| one.id).collect()
+        };
+        let (x, y) = host.middle_of("Hi");
+        host.swipe(&[(x, y), (x + 20.0, y), (x + 60.0, y + 5.0)]);
+        assert_eq!(left(&host), [1, 2, 3, 4], "not far enough");
+        std::thread::sleep(Duration::from_millis(400));
+        host.save_picture("swiped-back");
+        assert_eq!(host.middle_of("Hi"), (x, y), "back in its place");
+        host.swipe(&[(x, y), (x, y - 20.0), (x - 200.0, y - 20.0)]);
+        assert_eq!(left(&host), [1, 2, 3, 4], "it was scrolling");
+        let at = host.middle_of("Hi");
+        host.swipe(&[at, (at.0 - 20.0, at.1), (at.0 - 200.0, at.1 + 20.0)]);
+        assert_eq!(left(&host), [1, 3, 4]);
     }
 
     #[test]

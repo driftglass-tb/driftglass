@@ -41,6 +41,10 @@ const WIDGET_TICKS: u32 = 10;
 /// How long the docks stay out after a tap on one. The mouse stays where the tap was, so it
 /// can't tell when the finger is done.
 const TOUCH_LINGER: Duration = Duration::from_secs(4);
+/// The same, while there are windows to choose from.
+const PICK_LINGER: Duration = Duration::from_secs(10);
+/// How far a finger has to swipe to bring out the docks or tuck them away, in DIPs.
+const SWIPE: f32 = 20.0;
 
 /// How far the dock slides while appearing, in DIPs.
 const SLIDE: f32 = 16.0;
@@ -204,6 +208,7 @@ struct Bar {
     glass_tint: u32,
     /// In percent of what suits the screen.
     dock_size: u32,
+    touch_mode: bool,
     accent: Accent,
     hotkey: Hotkey,
     _glass_maker: Option<GlassMaker>,
@@ -238,6 +243,10 @@ struct Bar {
     last_cursor: POINT,
     /// Where a finger last touched us, and until when that counts as the mouse being there.
     touched: Option<(POINT, Instant)>,
+    /// Where a finger began to swipe over a dock, in pixels from the top, until that did something.
+    swiped_from: Option<i32>,
+    /// The app that was tapped to choose one of its windows from the preview.
+    picking: Option<String>,
     tray: TrayPanel,
     preview: Preview,
     /// The app whose button the mouse is on, and since when.
@@ -317,6 +326,9 @@ pub fn create() -> AnyResult<HWND> {
             new_dock(w!("Driftglass clock"))?,
             new_dock(w!("Driftglass widgets"))?,
         ];
+        for dock in &docks {
+            let _ = touch::watch_vertical_swipes(dock.hwnd);
+        }
         let hwnd = docks[MAIN].hwnd;
         let hotkey = Hotkey::load();
         register(hwnd, hotkey)
@@ -333,6 +345,7 @@ pub fn create() -> AnyResult<HWND> {
             transparency: settings::transparency_effects(),
             glass_tint: settings::glass_tint(),
             dock_size: settings::dock_size(),
+            touch_mode: settings::touch_mode(),
             accent: Accent::load(),
             hotkey,
             _glass_maker: glass_maker,
@@ -359,6 +372,8 @@ pub fn create() -> AnyResult<HWND> {
             aim: Aim::new(settings::aim_speed()),
             last_cursor: POINT::default(),
             touched: None,
+            swiped_from: None,
+            picking: None,
             monitor: None,
             last_under_mouse: HMONITOR::default(),
             reservation: Reservation::new(hwnd),
@@ -510,6 +525,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             });
         }
         WM_RBUTTONUP => show_menu(hwnd, at),
+        WM_GESTURE => {
+            let Some(swipe) = touch::swipe(lp) else {
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            };
+            with_bar(|bar| bar.swiped(hwnd, &swipe));
+        }
         WM_DESTROY => {
             with_bar(|bar| bar.reservation.set(None));
             panel::close_settings();
@@ -768,9 +789,13 @@ impl Bar {
                     || self.preview.contains(cursor);
                 let linger = if is_ours { TOUCH_LINGER } else { Duration::ZERO };
                 self.touched = touch::is_cursor_hidden().then(|| (cursor, Instant::now() + linger));
+                self.docks.iter_mut().for_each(Dock::stop_waiting); // after a swipe
             }
             // As if the mouse has left, once it's only where a finger was a while ago.
             let is_done = |(at, until)| at == cursor && Instant::now() >= until;
+            if self.touched.is_none_or(is_done) {
+                self.picking = None;
+            }
             let cursor = if self.touched.is_some_and(is_done) {
                 if !self.pinned {
                     self.tray.hide(); // it would keep the docks out
@@ -823,6 +848,34 @@ impl Bar {
         self.docks.iter_mut().for_each(|dock| dock.open_early(arrival_time));
         self.redraw_if_needed(); // before the corners appear, not after
         self.show_corners();
+    }
+
+    /// Up brings out the docks, and down tucks them away if there's no room for them.
+    fn swiped(&mut self, hwnd: HWND, swipe: &touch::Swipe) {
+        if swipe.is_new {
+            self.swiped_from = Some(swipe.at.1);
+        }
+        let (Some(from), Some(monitor)) = (self.swiped_from, self.monitor) else { return };
+        let up = monitor.to_dips(from - swipe.at.1);
+        if self.style != Style::Dock || up.abs() < SWIPE {
+            return;
+        }
+        self.swiped_from = None;
+        let mut cursor = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut cursor) }; // which a swipe doesn't move
+        if up > 0.0 && !self.dock(hwnd).is_out() {
+            self.touched = Some((cursor, Instant::now() + TOUCH_LINGER));
+            if self.fullscreen || index_of(&self.docks, hwnd) == MAIN {
+                self.open_all(TOUCH_LINGER);
+            } else {
+                self.dock(hwnd).open_early(TOUCH_LINGER);
+            }
+        } else if up < 0.0 && !self.pinned {
+            self.touched = Some((cursor, Instant::now()));
+            self.tray.hide();
+            self.mute_preview();
+            self.docks.iter_mut().for_each(Dock::tuck_away);
+        }
     }
 
     fn toggle_tray(&mut self) {
@@ -955,6 +1008,19 @@ impl Bar {
         app_windows::activate(next);
     }
 
+    /// A finger can't hover, so tapping an app shows its windows. Tapping it again hides them.
+    fn pick_window(&mut self, index: usize) {
+        let app = self.tasks[index].app.clone();
+        if self.picking.take().as_ref() == Some(&app) && self.preview.app() == Some(&app) {
+            return self.mute_preview();
+        }
+        if let Some((_, until)) = &mut self.touched {
+            *until = Instant::now() + PICK_LINGER;
+        }
+        self.show_preview(&app);
+        self.picking = Some(app);
+    }
+
     /// Shows, moves or hides the preview, depending on where the mouse is.
     fn update_preview(&mut self, cursor: POINT) {
         if self.is_moving_task() {
@@ -979,7 +1045,7 @@ impl Bar {
                     self.show_preview(&app);
                 }
             }
-            _ if self.preview.contains(cursor) => self.preview_wanted = Instant::now(),
+            _ if self.preview.contains(cursor) || self.picking.is_some() => self.preview_wanted = Instant::now(),
             _ => {
                 if showing.is_some() && self.preview_wanted.elapsed() >= PREVIEW_LINGER {
                     self.hide_preview();
@@ -988,7 +1054,8 @@ impl Bar {
         }
 
         self.preview_mouse(cursor);
-        if self.preview.contains(cursor) {
+        // Not where a finger has been, because it isn't there any more.
+        if self.preview.contains(cursor) && self.touched.is_none() {
             let since = *self.in_preview.get_or_insert_with(Instant::now);
             // After the first one, moving to another window shows it at once.
             if self.preview.is_peeking() || since.elapsed() >= PEEK_DELAY {
@@ -1067,7 +1134,12 @@ impl Bar {
         }
         if let Some(hwnd) = self.preview.hovered() {
             // First, so that there's no moment without it when it was shown at full size.
-            app_windows::toggle(hwnd);
+            if let (true, Some((_, until))) = (touch::is_touch(), &mut self.touched) {
+                *until = Instant::now();
+                app_windows::activate(hwnd); // it was chosen, so never minimized
+            } else {
+                app_windows::toggle(hwnd);
+            }
             self.preview.hide();
         }
     }
@@ -1096,7 +1168,7 @@ impl Bar {
     /// The bar is as high as the Windows taskbar, so only the docks have a size of their own.
     fn look_at(&self, handle: HMONITOR) -> Option<Monitor> {
         let monitor = Monitor::get(handle)?;
-        Some(if self.style == Style::Dock { monitor.for_docks(self.dock_size) } else { monitor })
+        Some(if self.style == Style::Dock { monitor.for_docks(self.dock_size).for_fingers(self.touch_mode) } else { monitor })
     }
 
     fn move_to(&mut self, monitor: Option<Monitor>) {
@@ -1249,6 +1321,7 @@ impl Bar {
         self.fullscreen_time = settings::fullscreen_time();
         self.glass_tint = settings::glass_tint();
         self.dock_size = settings::dock_size();
+        self.touch_mode = settings::touch_mode();
         // Already now, or the docks would close and open again as on another monitor.
         self.monitor = self.monitor.and_then(|monitor| self.look_at(monitor.handle));
         self.aim.min_speed = settings::aim_speed() as f32;
@@ -1568,9 +1641,9 @@ impl Bar {
             }
             (Style::Dock, CLOCK) if is_out => Layout::clock_dock(),
             (Style::Dock, WIDGETS) if is_out => Layout::widgets_dock(),
-            (Style::Dock, CLOCK | WIDGETS) => Layout::corner_hint(index == WIDGETS),
+            (Style::Dock, CLOCK | WIDGETS) => Layout::corner_hint(index == WIDGETS, self.touch_mode),
             (Style::Dock, _) if is_out => self.dock_layout(monitor),
-            (Style::Dock, _) => Layout::hint(&self.time),
+            (Style::Dock, _) => Layout::hint(&self.time, self.touch_mode),
         }
     }
 
@@ -1731,6 +1804,9 @@ impl Bar {
         if self.dock(hwnd).pressed.take() != item {
             return; // pressed on one item, released on another
         }
+        if !matches!(item, Some(Item::Task(_))) {
+            self.picking = None;
+        }
         match item {
             Some(Item::Start) if settings::own_start_menu() => start::toggle(),
             Some(Item::Start) => press_win(None),
@@ -1743,6 +1819,7 @@ impl Bar {
             }
             Some(Item::Weather) => panel::toggle("weather"),
             Some(Item::Widgets) => panel::toggle("widgets"),
+            Some(Item::Task(i)) if touch::is_touch() && self.tasks[i].windows.len() > 1 => self.pick_window(i),
             Some(Item::Task(i)) => {
                 if let (true, Some((_, until))) = (touch::is_touch(), &mut self.touched) {
                     *until = Instant::now(); // the app is what's wanted now

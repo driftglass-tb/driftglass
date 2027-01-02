@@ -432,10 +432,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
         }
         WM_GESTURE => {
-            let Some((y, is_new)) = touch::swipe(lp) else {
+            let Some(swipe) = touch::swipe(lp) else {
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             };
-            with_card(|card| card.swipe(y, is_new));
+            with_card(|card| card.swipe(swipe.at.1, swipe.is_new));
         }
         WM_KEYBOARD => with_card(Card::rise),
         WM_LBUTTONUP => with_card(|card| card.mouse_up(point(lp))),

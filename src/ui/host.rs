@@ -14,7 +14,7 @@ use crate::monitor::Monitor;
 use crate::render::DOCK_RADIUS;
 use crate::start::act;
 use crate::surface::Surface;
-use crate::touch::{self, Keyboard};
+use crate::touch::{self, Keyboard, Swipe};
 use crate::{peek, settings};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -78,6 +78,10 @@ const TIP_DELAY: Duration = Duration::from_millis(600);
 const DRAG_START: f32 = 5.0;
 /// How far a notch of the wheel goes.
 const NOTCH: f32 = 60.0;
+/// How much of its width something has to be pushed aside to go away.
+const ASIDE: f32 = 0.4;
+/// How quickly it goes back otherwise: the time to get about two thirds there, in seconds.
+const BACK_TIME: f32 = 0.05;
 
 // ---------------------------------------------------------------- what an app is
 
@@ -306,6 +310,17 @@ enum Held {
     Drag { id: Id, from: (f32, f32), is_moving: bool },
 }
 
+/// Something that a finger may be pushing aside.
+struct Slip {
+    id: Id,
+    /// Where the finger began, on the screen in pixels.
+    from: (i32, i32),
+    /// How far it is from its place. `None` until the finger has clearly gone sideways.
+    by: Option<f32>,
+    /// Since when it's on its way back.
+    back: Option<Instant>,
+}
+
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Need {
     Nothing,
@@ -338,7 +353,9 @@ pub struct Host<A: App> {
     tip: Option<(Id, Instant)>,
     /// The first half of a character that's being typed.
     half: Option<u16>,
-    swiped_to: i32,
+    /// Where the finger was last, unless it isn't scrolling.
+    swiped_to: Option<i32>,
+    slip: Option<Slip>,
     need: Need,
     is_closing: bool,
     keyboard: Option<Keyboard>,
@@ -388,7 +405,8 @@ impl<A: App> Host<A> {
             scrolled: HashMap::new(),
             tip: None,
             half: None,
-            swiped_to: 0,
+            swiped_to: None,
+            slip: None,
             need: Need::View,
             is_closing: false,
             keyboard: None,
@@ -440,7 +458,10 @@ impl<A: App> Host<A> {
 
     fn make(&mut self) {
         self.ui.now = Instant::now();
-        self.ui.is_moving.set(false);
+        self.ui.is_moving.set(self.slip.as_ref().is_some_and(|slip| slip.back.is_some()));
+        if self.place == Place::Window && !self.ui.hwnd.is_invalid() {
+            self.scale = scale_of(self.ui.hwnd); // Touch mode can be turned on right here
+        }
         let whole = self.whole();
         self.ui.size = (whole.right, whole.bottom);
         for picture in std::mem::take(&mut self.ui.pictures) {
@@ -454,12 +475,34 @@ impl<A: App> Host<A> {
         }
         let whole = self.whole();
         self.nodes = Layout::new(&self.painter, &self.scrolled).run(root, whole);
+        self.push_aside();
         let parts = self.nodes.iter().filter(|node| node.element.scrolls);
         self.ui.offsets = parts.map(|node| (node.id, (node.offset, node.hidden))).collect();
         self.check_dialog();
         self.fill_editors();
         if self.focus.is_some_and(|id| self.index_of(id).is_none_or(|index| !self.can_focus(index))) {
             self.focus = None;
+        }
+    }
+
+    /// Moves what's being swiped away along with the finger, or back once that let go.
+    fn push_aside(&mut self) {
+        let Some(Slip { id, by: Some(by), back, .. }) = self.slip else { return };
+        let left = back.map_or(1.0, |since| (-since.elapsed().as_secs_f32() / BACK_TIME).exp());
+        let by = by * left;
+        let Some(index) = self.index_of(id).filter(|_| back.is_none() || by.abs() > 0.5) else {
+            self.slip = None;
+            return;
+        };
+        let area = self.nodes[index].area;
+        let fade = 1.0 - (by / (area.right - area.left)).abs().min(1.0);
+        for other in index..self.nodes.len() {
+            if is_within(&self.nodes, other, index) {
+                let node = &mut self.nodes[other];
+                node.area.left += by;
+                node.area.right += by;
+                node.fade *= fade;
+            }
         }
     }
 
@@ -1021,17 +1064,51 @@ impl<A: App> Host<A> {
         }
     }
 
-    /// `y` is on the screen, in pixels.
-    fn swiped(&mut self, y: i32, is_new: bool) {
-        if is_new {
-            self.swiped_to = y;
+    /// Scrolls, or pushes something aside.
+    fn swiped(&mut self, swipe: &Swipe) {
+        let y = swipe.at.1;
+        if swipe.is_new {
+            self.swiped_to = Some(y);
+            let pushed = self.mouse.and_then(|at| self.find(at, |node| node.element.aside.is_some() && node.is_usable));
+            self.slip = pushed.map(|index| Slip { id: self.nodes[index].id, from: swipe.at, by: None, back: None });
             return;
         }
-        let by = (self.swiped_to - y) as f32 / self.scale;
-        self.swiped_to = y;
+        if self.slips(swipe) {
+            return;
+        }
+        let Some(last) = self.swiped_to else { return };
+        let by = (last - y) as f32 / self.scale;
+        self.swiped_to = Some(y);
         if let Some(index) = self.mouse.and_then(|at| self.find(at, |node| node.hidden > 0.0)) {
             self.scroll(index, self.nodes[index].offset + by);
         }
+    }
+
+    /// Whether the finger is pushing something aside, and not scrolling.
+    fn slips(&mut self, swipe: &Swipe) -> bool {
+        let Some(slip) = &mut self.slip else { return false };
+        let dips = |from: i32, to: i32| (to - from) as f32 / self.scale;
+        let (x, y) = (dips(slip.from.0, swipe.at.0), dips(slip.from.1, swipe.at.1));
+        if slip.by.is_none() && x.abs().max(y.abs()) >= DRAG_START && x.abs() <= y.abs() || slip.back.is_some() {
+            self.slip = None;
+            return false;
+        }
+        if slip.by.is_none() && x.abs() < DRAG_START {
+            return true; // could still be either
+        }
+        slip.by = Some(x);
+        self.swiped_to = None;
+        if swipe.is_over {
+            slip.back = Some(Instant::now());
+        }
+        let node = self.nodes.iter().find(|node| node.id == slip.id);
+        let gone = node.filter(|node| swipe.is_let_go && x.abs() >= ASIDE * (node.area.right - node.area.left));
+        if let Some(message) = gone.and_then(|node| node.element.aside.clone()) {
+            self.slip = None;
+            self.send(message);
+        }
+        self.need(Need::View);
+        true
     }
 
     // ------------------------------------------------------------ typing
@@ -1398,7 +1475,7 @@ impl<A: App> Hosted for Host<A> {
             },
             // Moved to a monitor with another scale: Windows says which size fits there.
             WM_DPICHANGED if is_window => unsafe {
-                self.scale = (wp.0 & 0xFFFF) as f32 / 96.0;
+                self.scale = scale_of(hwnd);
                 let RECT { left, top, right, bottom } = *(lp.0 as *const RECT);
                 let flags = SWP_NOZORDER | SWP_NOACTIVATE;
                 let _ = SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags);
@@ -1465,8 +1542,7 @@ impl<A: App> Hosted for Host<A> {
                 return None;
             }
             WM_GESTURE => {
-                let (y, is_new) = touch::swipe(lp)?;
-                self.swiped(y, is_new);
+                self.swiped(&touch::swipe(lp)?);
             }
             WM_KEYBOARD => self.rise(),
             WM_CHAR => self.typed(wp.0 as u16),
@@ -1557,7 +1633,7 @@ pub fn run<A: App>(spec: &'static Spec, make: impl FnOnce(&mut Ui<A::Message>) -
         }
         let mut host = Host::new(hwnd, spec.place, area, scale, make)?;
         host.glass = glass;
-        host.ui.has_touch = GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
+        host.ui.has_touch = GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 || settings::touch_mode();
         host.keyboard = Keyboard::new(hwnd, WM_KEYBOARD).ok();
         let mailer = host.ui.mailer();
         host.reader = Some(Reader::new(hwnd, move |request| mailer.put(Arrival::Action(request))));
@@ -1586,7 +1662,8 @@ unsafe fn create_window(spec: &Spec, owner: Option<HWND>) -> AnyResult<(HWND, f3
         GetCursorPos(&mut cursor)?;
         let monitor =
             Monitor::get(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)).ok_or("Could not find the monitor.")?;
-        let pixels = |dips: f32| (dips * monitor.dpi as f32 / 96.0) as i32;
+        let scale = monitor.for_fingers(settings::touch_mode()).dpi as f32 / 96.0;
+        let pixels = |dips: f32| (dips * scale) as i32;
         let screen = monitor.bounds;
         let is_window = spec.place == Place::Window;
         let room = screen.bottom - screen.top - monitor.above_docks() - pixels(SIDE_GAP);
@@ -1638,8 +1715,14 @@ unsafe fn create_window(spec: &Spec, owner: Option<HWND>) -> AnyResult<(HWND, f3
             let dark = BOOL(1);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
         }
-        Ok((hwnd, GetDpiForWindow(hwnd) as f32 / 96.0))
+        Ok((hwnd, scale_of(hwnd)))
     }
+}
+
+fn scale_of(hwnd: HWND) -> f32 {
+    let monitor = Monitor::get(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) });
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    monitor.map_or(dpi, |monitor| Monitor { dpi, ..monitor }.for_fingers(settings::touch_mode()).dpi) as f32 / 96.0
 }
 
 /// The app's icon, for the title bar and the taskbar. Nothing if that fails.
@@ -1764,6 +1847,20 @@ pub mod tests {
             self.press(VK_ESCAPE);
             self.mouse_up(to);
             self.finish();
+        }
+
+        /// A finger that goes along these places, and lets go at the last one.
+        pub fn swipe(&mut self, path: &[(f32, f32)]) {
+            self.mouse = Some(path[0]);
+            for (index, at) in path.iter().enumerate() {
+                let at = ((at.0 * self.scale) as i32, (at.1 * self.scale) as i32);
+                self.swiped(&Swipe { at, is_new: index == 0, is_let_go: false, is_over: false });
+                self.finish();
+                if index == path.len() - 1 {
+                    self.swiped(&Swipe { at, is_new: false, is_let_go: true, is_over: true });
+                    self.finish();
+                }
+            }
         }
 
         pub fn turn(&mut self, at: (f32, f32), notches: f32) {

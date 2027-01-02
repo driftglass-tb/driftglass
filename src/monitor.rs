@@ -15,6 +15,8 @@ const DEFAULT_HEIGHT: i32 = 48;
 const ROOMY: f32 = 900.0;
 /// At this they're as high as the Windows taskbar.
 const SMALLEST_DOCKS: f32 = 0.8;
+/// How much bigger everything is in Touch mode, in percent.
+const FOR_FINGERS: u32 = 125;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Monitor {
@@ -45,6 +47,11 @@ impl Monitor {
         self.to_dips(self.bounds.right - self.bounds.left)
     }
 
+    /// The same monitor with a larger scaling in Touch mode.
+    pub fn for_fingers(self, is_touch_mode: bool) -> Self {
+        if is_touch_mode { Self { dpi: self.dpi * FOR_FINGERS / 100, ..self } } else { self }
+    }
+
     /// The same monitor with the scaling that the docks have on it. Small screens, such as
     /// of a laptop at 150%, get smaller ones. `percent` is what was chosen on top of that.
     pub fn for_docks(self, percent: u32) -> Self {
@@ -58,7 +65,7 @@ impl Monitor {
     /// How far above the bottom of the screen something has to be to clear the docks, in pixels.
     pub fn above_docks(self) -> i32 {
         let docks = match settings::load_style() {
-            Style::Dock => self.for_docks(settings::dock_size()),
+            Style::Dock => self.for_docks(settings::dock_size()).for_fingers(settings::touch_mode()),
             Style::Bar => self,
         };
         ((DOCK_SPACE + DOCK_GAP) * docks.dpi as f32 / 96.0).round() as i32
@@ -129,6 +136,12 @@ mod tests {
     fn dock_dpi(width: i32, height: i32, dpi: u32, percent: u32) -> u32 {
         let bounds = RECT { left: -width, top: 0, right: 0, bottom: height };
         Monitor { handle: HMONITOR::default(), bounds, dpi }.for_docks(percent).dpi
+    }
+
+    #[test]
+    fn everything_is_bigger_for_fingers() {
+        let monitor = Monitor { handle: HMONITOR::default(), bounds: RECT::default(), dpi: 96 };
+        assert_eq!([false, true].map(|is_on| monitor.for_fingers(is_on).dpi), [96, 120]);
     }
 
     #[test]

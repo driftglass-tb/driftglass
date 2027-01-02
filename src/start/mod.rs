@@ -227,10 +227,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             with_menu(|menu| menu.scroll(if (wp.0 >> 16) as i16 > 0 { -3 } else { 3 }));
         }
         WM_GESTURE => {
-            let Some((y, is_new)) = touch::swipe(lp) else {
+            let Some(swipe) = touch::swipe(lp) else {
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             };
-            with_menu(|menu| menu.swiped(y, is_new));
+            with_menu(|menu| menu.swiped(swipe.at.1, swipe.is_new));
         }
         WM_KEYBOARD => {
             with_menu(|menu| if is_open() { menu.draw() });
@@ -436,6 +436,10 @@ impl Menu {
             Monitor::get(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST))
         };
         let Some(monitor) = monitor else { return };
+        // Not so big in Touch mode that it no longer fits.
+        let room = monitor.bounds.bottom - monitor.bounds.top - monitor.above_docks();
+        let largest = (room as f32 * 96.0 / (GAP + HEIGHT)) as u32;
+        let monitor = Monitor { dpi: monitor.for_fingers(settings::touch_mode()).dpi.min(largest).max(monitor.dpi), ..monitor };
         if self.monitor.is_none_or(|old| old.dpi != monitor.dpi) {
             self.pictures.clear(); // they need another size
         }
@@ -708,7 +712,8 @@ impl Menu {
         let below = match settings::load_style() {
             Style::Bar => monitor.bar_height(),
             // The gap above them is added below.
-            Style::Dock => monitor.above_docks() - pixels(DOCK_GAP),
+            // They have a scale of their own.
+            Style::Dock => Monitor::get(monitor.handle).unwrap_or(monitor).above_docks() - pixels(DOCK_GAP),
         };
         let left = (screen.left + screen.right - pixels(WIDTH)) / 2;
         let mut bottom = screen.bottom - below;
