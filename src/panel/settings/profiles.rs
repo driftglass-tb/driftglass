@@ -44,6 +44,7 @@ fn capture() -> Value {
         ("fullscreenTime", Value::Bool(now.fullscreen_time)),
         ("timerSound", Value::Bool(now.timer_sound)),
         ("startMenu", Value::Bool(now.start_menu)),
+        ("touchMode", Value::Bool(now.touch_mode)),
         ("aimSpeed", Value::Number(now.aim_speed as f64)),
         ("dockSize", Value::Number(now.dock_size as f64)),
         ("glassTint", Value::Number(now.glass_tint as f64)),
@@ -65,9 +66,9 @@ struct Changes {
     hotkey: Option<(u32, u32)>,
 }
 
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "fullWidth", "login", "fullscreenTime", "timerSound", "startMenu", "aimSpeed", "dockSize", "glassTint",
-    "calendarFolded",
+    "calendarFolded", "touchMode",
 ];
 
 /// Everything is checked before anything is changed.

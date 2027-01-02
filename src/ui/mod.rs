@@ -268,6 +268,8 @@ pub struct Element<M> {
     keys: Option<Box<dyn Fn(VIRTUAL_KEY) -> Option<M>>>,
     wheel: Option<Box<dyn Fn(i32) -> M>>,
     drag: Option<Box<dyn Fn(Drag) -> M>>,
+    /// A finger can push it aside, which does this.
+    aside: Option<M>,
 }
 
 impl<M> Element<M> {
@@ -309,6 +311,7 @@ impl<M> Element<M> {
             keys: None,
             wheel: None,
             drag: None,
+            aside: None,
         }
     }
 
@@ -487,6 +490,10 @@ impl<M> Element<M> {
     }
     pub fn drag(self, dragged: impl Fn(Drag) -> M + 'static) -> Self {
         Self { drag: Some(Box::new(dragged)), ..self }
+    }
+    /// When a finger swipes it to a side.
+    pub fn aside(self, message: M) -> Self {
+        Self { aside: Some(message), ..self }
     }
     pub fn disabled(self, is_disabled: bool) -> Self {
         Self { is_disabled, ..self }

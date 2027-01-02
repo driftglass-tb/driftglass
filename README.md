@@ -106,7 +106,7 @@ When an app is maximized, they tuck away behind small hints at the bottom of the
 the middle hint shows the time. To bring them back, do one of these:
 
 - Move the mouse quickly towards the middle dock.
-- Touch a hint.
+- Touch a hint, or swipe up from it.
 - Hold the Windows key.
 
 Over fullscreen apps only the middle hint stays. Click it to open the docks, or turn it off
@@ -134,10 +134,12 @@ Windows taskbar.
 | Hold **Win** | Bring out the docks |
 | **Ctrl+Alt+B** (can be changed) | Switch between the docks and the Windows taskbar |
 
-On a touchscreen, tap a hint to bring out the docks. They tuck away again when you tap an app
-on them, tap elsewhere, or after a few seconds. A long press is a right-click. In the Start menu, swipe
+On a touchscreen, tap a hint or swipe up from it to bring out the docks. They tuck away again
+when you swipe down on one, tap an app on them, tap elsewhere, or after a few seconds. Tapping
+an app with more than one window shows previews to choose from. A long press is a right-click. In the Start menu, swipe
 to scroll, and tap the search box for the on-screen keyboard, if Windows is set to show it.
 Widgets on the desktop scroll and bring up the keyboard in the same way, and move above it.
+For bigger buttons and hints, turn on **Touch mode** in the settings.
 
 Each app has one button, and dots under it mean that it has more than one window.
 
@@ -226,7 +228,7 @@ hotspot, projecting, casting and live captions.
 Right-click a dock and choose **Driftglass settings**. They open in a window of their own,
 with a search, and everything you change is saved and applied at once:
 
-- **General**: starting at login, updates, and the shortcut for the Windows taskbar.
+- **General**: starting at login, Touch mode, updates, and the shortcut for the Windows taskbar.
 - **Docks**: floating or full-width, how big they are, how dark the glass is and how easily they open.
   They're already smaller on small screens, such as a laptop at 150% scaling.
 - **Start menu** and **Extensions**.
@@ -244,7 +246,8 @@ say. For those, only a click on the pop-up itself goes to the right place. The b
 notifications can't be pressed from here either.
 
 The clock on a notification snoozes it. Windows then shows it again at that time, even
-when this app isn't running. The bell switches Windows' do not disturb. Pictures are only
+when this app isn't running. On a touchscreen, swipe a notification to the side to dismiss it.
+The bell switches Windows' do not disturb. Pictures are only
 shown when they're stored on this PC, never fetched from the internet.
 
 ## Widgets panel

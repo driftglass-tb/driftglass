@@ -77,6 +77,7 @@ struct Options {
     fullscreen_time: bool,
     timer_sound: bool,
     start_menu: bool,
+    touch_mode: bool,
     aim_speed: u32,
     dock_size: u32,
     glass_tint: u32,
@@ -93,6 +94,7 @@ impl Options {
             fullscreen_time: settings::fullscreen_time(),
             timer_sound: settings::timer_sound(),
             start_menu: settings::own_start_menu(),
+            touch_mode: settings::touch_mode(),
             aim_speed: settings::aim_speed(),
             dock_size: settings::dock_size(),
             glass_tint: settings::glass_tint(),
@@ -292,6 +294,7 @@ impl Settings {
         match section {
             Section::General => vec![
                 switch_part("login", options.login, "Start at login", "Opens Driftglass when you sign in to Windows", "startup launch boot"),
+                switch_part("touchMode", options.touch_mode, "Touch mode", "Makes the docks, panes and Start menu bigger, for fingers", "tablet touchscreen large size scale"),
                 Part::Setting(self.shortcut(), "hotkey keyboard keys"),
                 Part::Setting(self.updates(), "update version release upgrade"),
             ],

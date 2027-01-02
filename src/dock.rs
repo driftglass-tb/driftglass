@@ -76,6 +76,16 @@ impl Dock {
         self.last_inside = Instant::now() + arrival_time;
     }
 
+    /// Ends the time that `open_early` gave it.
+    pub fn stop_waiting(&mut self) {
+        self.last_inside = self.last_inside.min(Instant::now());
+    }
+
+    pub fn tuck_away(&mut self) {
+        self.stop_waiting();
+        self.set_open(false);
+    }
+
     fn set_open(&mut self, open: bool) {
         if self.open == open {
             return;
