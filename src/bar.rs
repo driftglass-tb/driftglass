@@ -872,6 +872,9 @@ impl Bar {
             }
         } else if up < 0.0 && !self.pinned {
             self.touched = Some((cursor, Instant::now()));
+            if start::is_open() {
+                start::toggle(); // it would bring them back
+            }
             self.tray.hide();
             self.mute_preview();
             self.docks.iter_mut().for_each(Dock::tuck_away);
@@ -1017,6 +1020,7 @@ impl Bar {
         if let Some((_, until)) = &mut self.touched {
             *until = Instant::now() + PICK_LINGER;
         }
+        self.tray.hide();
         self.show_preview(&app);
         self.picking = Some(app);
     }
