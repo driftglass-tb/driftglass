@@ -186,7 +186,7 @@ pub fn signature(folder: &Path) -> Option<String> {
 /// For what's built here from `project`, so that it runs on this PC and nowhere else.
 pub fn sign_own(folder: &Path, project: &Path) -> Result<(), String> {
     let project = std::fs::canonicalize(project).map_err(|error| error.to_string())?;
-    let project = trust::private_name(&project.to_string_lossy().to_lowercase());
+    let project = trust::private_name(&project.to_string_lossy());
     let manifest = read(folder, MANIFEST, LARGEST_MANIFEST)?;
     let signature = sign::sign_own(manifest.as_bytes(), &project).map_err(|error| error.message())?;
     std::fs::write(folder.join(SIGNATURE), signature).map_err(|error| error.to_string())
